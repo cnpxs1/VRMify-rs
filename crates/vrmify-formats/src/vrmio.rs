@@ -4,9 +4,9 @@
 //! [`read_glb_json`]、[`read_glb`]、[`read_accessor`]、[`accessor_sparse`]、
 //! [`node_world_matrices`] 和 [`world_translation`]。
 //!
-//! 本模块只覆盖 glTF 容器与访问器；`vrmio.py` 后半的图片编解码
-//! （`decode_image`、`decode_rgba`、`png_alpha_stats`、`encode_png`、`TextureFinder`、
-//! `save_image` 等）尚未移植。
+//! 本模块还包含 `vrmio.py` 后半的图片编解码入口（`decode_image`、`decode_rgba`、
+//! `png_alpha_stats`、`encode_png`、`TextureFinder`、`load_texture`、`save_image`
+//! 等）；PNG / TGA 的纯标准库编解码与去 alpha 工具在 [`crate::imgio`]。
 //!
 //! glTF JSON 用 [`serde_json::Value`] 表示。为保持与 Python 版相同的 JSON 输出行为，
 //! 本 crate 的 `serde_json` 启用了 `preserve_order` 特性（对象键按插入顺序输出），
@@ -1097,4 +1097,1277 @@ pub fn node_world_matrices(gltf: &Value) -> Vec<[f64; 16]> {
 /// 取列主序 4x4 矩阵的平移分量 `(m[12], m[13], m[14])`。
 pub fn world_translation(m: &[f64]) -> (f64, f64, f64) {
     (m[12], m[13], m[14])
+}
+
+// ----------------------------------------------------------------- 图片 --
+// 以下移植 `formats/vrmio.py` 第 349 行之后的图片编解码；PNG / TGA 的纯标准库
+// 路径在 `crate::imgio`，这里保留与 Python 相同的入口名。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use crate::imgio;
+use image::{DynamicImage, ImageFormat};
+
+pub use crate::imgio::AlphaStats;
+
+/// `decode_rgba` 的默认像素上限（4 << 20），与 Python 默认参数一致。
+pub const DEFAULT_MAX_PIXELS: usize = 4 << 20;
+
+/// 每像素 RGBA 四元组，对应 Python `decode_rgba` 行里的 `(r, g, b, a)` 元组。
+pub type Rgba = [u8; 4];
+
+/// 编码 8 位 RGBA PNG；`rows_rgba` 每项是一行 `width * 4` 字节。
+///
+/// 对应 Python `vrmio.encode_png(width, height, rows_rgba)`。
+pub fn encode_png<S: AsRef<[u8]>>(width: u32, height: u32, rows_rgba: &[S]) -> Vec<u8> {
+    imgio::encode_png_rgba_rows(width, height, rows_rgba)
+}
+
+/// 编码 8 位 RGB PNG；`rows_rgb` 每项是一行 `width * 3` 字节。
+pub fn encode_png_rgb<S: AsRef<[u8]>>(width: u32, height: u32, rows_rgb: &[S]) -> Vec<u8> {
+    imgio::encode_png_rows(width, height, 2, rows_rgb.iter().map(|r| r.as_ref()))
+}
+
+/// 把连续的 RGBA 像素（自上而下、每像素 4 字节）编码成 PNG。
+pub fn png_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    imgio::encode_png_flat(width, height, 6, rgba)
+}
+
+/// 把连续的 RGB 像素（自上而下、每像素 3 字节）编码成 PNG。
+pub fn png_from_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    imgio::encode_png_flat(width, height, 2, rgb)
+}
+
+/// 解析 BMP 文件头中后面要用到的字段；数据不够时返回 `None`。
+#[derive(Debug, Clone, Copy)]
+struct BmpHeader {
+    off: usize,
+    dib: u32,
+    width: i32,
+    height: i32,
+    bpp: u16,
+    comp: u32,
+}
+
+/// 读取 BMP 文件头字段（只做边界检查，不负责校验像素数据长度）。
+fn parse_bmp_header(data: &[u8]) -> Option<BmpHeader> {
+    if data.len() < 34 || &data[..2] != b"BM" {
+        return None;
+    }
+    let off = u32::from_le_bytes([data[10], data[11], data[12], data[13]]) as usize;
+    let dib = u32::from_le_bytes([data[14], data[15], data[16], data[17]]);
+    let width = i32::from_le_bytes([data[18], data[19], data[20], data[21]]);
+    let height = i32::from_le_bytes([data[22], data[23], data[24], data[25]]);
+    let bpp = u16::from_le_bytes([data[28], data[29]]);
+    let comp = u32::from_le_bytes([data[30], data[31], data[32], data[33]]);
+    Some(BmpHeader {
+        off,
+        dib,
+        width,
+        height,
+        bpp,
+        comp,
+    })
+}
+
+/// 纯标准库 BMP 解码（对应 `_decode_bmp`）：只认 24 / 32 位未压缩 / BI_BITFIELDS。
+///
+/// 输出 PNG 字节；不支持的 BMP（调色板、灰度、16 位、RLE 等）返回 `None`。
+pub fn decode_bmp_pure(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 2 || &data[..2] != b"BM" {
+        return None;
+    }
+    let hdr = parse_bmp_header(data)?;
+    if hdr.dib < 40 || !matches!(hdr.bpp, 24 | 32) || !matches!(hdr.comp, 0 | 3) {
+        return None;
+    }
+    if hdr.width < 0 {
+        return None;
+    }
+    let w = hdr.width as usize;
+    let h = (hdr.height as i64).unsigned_abs() as usize;
+    let flip = hdr.height > 0;
+    let bits = hdr.bpp as usize;
+    let bytes = bits / 8;
+    let stride = w.checked_mul(bits)?.checked_add(31)? / 32 * 4;
+    let npix = w.checked_mul(h)?;
+    if w > 0 && h > 0 {
+        // 先按文件头确认像素数据足够，避免恶意的大尺寸头在小文件上直接分配巨量内存。
+        let last_row = (h - 1).checked_mul(stride)?;
+        let need_end = hdr
+            .off
+            .checked_add(last_row)?
+            .checked_add(w.checked_mul(bytes)?)?;
+        if need_end > data.len() {
+            return None;
+        }
+    }
+    let mut pix = vec![0u8; npix.checked_mul(4)?];
+    for y in 0..h {
+        let sy = if flip { h - 1 - y } else { y };
+        let row_start = hdr.off.checked_add(sy.checked_mul(stride)?)?;
+        let row_end = row_start.checked_add(w.checked_mul(bytes)?)?;
+        if w > 0 && row_end > data.len() {
+            return None;
+        }
+        let row = data.get(row_start..row_end)?;
+        for x in 0..w {
+            let o = (y * w + x) * 4;
+            if bits == 24 {
+                let base = x * bytes;
+                pix[o] = row[base + 2];
+                pix[o + 1] = row[base + 1];
+                pix[o + 2] = row[base];
+                pix[o + 3] = 255;
+            } else {
+                let base = x * bytes;
+                pix[o] = row[base + 2];
+                pix[o + 1] = row[base + 1];
+                pix[o + 2] = row[base];
+                pix[o + 3] = row[base + 3];
+            }
+        }
+    }
+    Some(png_from_rgba(hdr.width as u32, h as u32, &pix))
+}
+
+/// 24 / 32 位 BMP 的 `_bmp_pil` / `_bmp_pil` 风格原始 RGBA 解码结果。
+struct RawBmp {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    is_32: bool,
+}
+
+/// 按 Python `_bmp_pil` 的语义解 24 / 32 位 BMP（保留第 4 字节作 alpha）。
+///
+/// 调用前需确认文件头满足 `dib >= 40 && bpp in (24, 32) && comp in (0, 3)`；
+/// 尺寸非法或数据不够时返回 `None`。
+fn decode_bmp_raw(data: &[u8]) -> Option<RawBmp> {
+    let hdr = parse_bmp_header(data)?;
+    if hdr.width <= 0 || hdr.height == 0 {
+        return None;
+    }
+    let w = hdr.width as usize;
+    let h = (hdr.height as i64).unsigned_abs() as usize;
+    let bits = hdr.bpp as usize;
+    let bytes = bits / 8;
+    let stride = w.checked_mul(bits)?.checked_add(31)? / 32 * 4;
+    let size = stride.checked_mul(h)?;
+    let end = hdr.off.checked_add(size)?;
+    if end > data.len() {
+        return None;
+    }
+    let flip = hdr.height > 0;
+    let mut pix = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
+    for y in 0..h {
+        let sy = if flip { h - 1 - y } else { y };
+        let row = &data[hdr.off + sy * stride..hdr.off + (sy + 1) * stride];
+        for x in 0..w {
+            let o = (y * w + x) * 4;
+            if bits == 24 {
+                let base = x * bytes;
+                pix[o] = row[base + 2];
+                pix[o + 1] = row[base + 1];
+                pix[o + 2] = row[base];
+                pix[o + 3] = 255;
+            } else {
+                let base = x * bytes;
+                pix[o] = row[base + 2];
+                pix[o + 1] = row[base + 1];
+                pix[o + 2] = row[base];
+                pix[o + 3] = row[base + 3];
+            }
+        }
+    }
+    Some(RawBmp {
+        width: w as u32,
+        height: h as u32,
+        rgba: pix,
+        is_32: bits == 32,
+    })
+}
+
+/// 把动态图像按 Pillow `_decode_pil` 的规则转成 PNG（RGB 或 RGBA）。
+fn dynamic_to_png_like_pillow(img: &DynamicImage) -> Vec<u8> {
+    if img.color().has_alpha() {
+        let rgba = img.to_rgba8();
+        imgio::encode_png_flat(rgba.width(), rgba.height(), 6, rgba.as_raw())
+    } else {
+        let rgb = img.to_rgb8();
+        imgio::encode_png_flat(rgb.width(), rgb.height(), 2, rgb.as_raw())
+    }
+}
+
+/// 把动态图像转成连续的 RGBA 像素。
+fn dynamic_to_rgba(img: DynamicImage) -> (u32, u32, Vec<u8>) {
+    let rgba = img.to_rgba8();
+    (rgba.width(), rgba.height(), rgba.into_raw())
+}
+
+/// 按 `_bmp_pil` / Pillow 分支处理 BMP → PNG。
+fn decode_bmp_pillow_like(data: &[u8]) -> Option<Vec<u8>> {
+    let hdr = parse_bmp_header(data)?;
+    if hdr.dib >= 40 && matches!(hdr.bpp, 24 | 32) && matches!(hdr.comp, 0 | 3) {
+        let raw = decode_bmp_raw(data)?;
+        if raw.is_32 {
+            Some(png_from_rgba(raw.width, raw.height, &raw.rgba))
+        } else {
+            let mut rgb = Vec::with_capacity((raw.width * raw.height * 3) as usize);
+            for px in raw.rgba.chunks_exact(4) {
+                rgb.extend_from_slice(&px[..3]);
+            }
+            Some(png_from_rgb(raw.width, raw.height, &rgb))
+        }
+    } else {
+        let img = imgio::decode_dynamic(data, ImageFormat::Bmp)?;
+        Some(dynamic_to_png_like_pillow(&img))
+    }
+}
+
+/// 纯标准库 TGA 解码（对应 `_decode_tga`）：只认未压缩 / RLE 的 24 / 32 位真彩。
+pub fn decode_tga_pure(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 18 {
+        return None;
+    }
+    let idlen = data[0] as usize;
+    let img_type = data[2];
+    let width = u16::from_le_bytes([data[12], data[13]]) as usize;
+    let height = u16::from_le_bytes([data[14], data[15]]) as usize;
+    let depth = data[16];
+    let desc = data[17];
+    if !matches!(img_type, 2 | 10) || !matches!(depth, 24 | 32) {
+        return None;
+    }
+    let p0 = 18usize.checked_add(idlen)?;
+    let bpp = depth as usize / 8;
+    let npix = width.checked_mul(height)?;
+    if img_type == 2 {
+        let need = npix.checked_mul(bpp)?;
+        if p0.checked_add(need)? > data.len() {
+            return None;
+        }
+    } else if npix > 67_108_864 {
+        // RLE 的尺寸上限取 8192×8192，防止畸形文件头导致不可控的内存分配。
+        return None;
+    }
+    let mut pix = vec![0u8; npix.checked_mul(4)?];
+    let top = desc & 0x20 != 0;
+    if img_type == 2 {
+        let need = npix.checked_mul(bpp)?;
+        let end = p0.checked_add(need)?;
+        if end > data.len() {
+            return None;
+        }
+        for i in 0..npix {
+            let base = p0 + i * bpp;
+            let o = i * 4;
+            pix[o] = data[base + 2];
+            pix[o + 1] = data[base + 1];
+            pix[o + 2] = data[base];
+            pix[o + 3] = if bpp == 4 { data[base + 3] } else { 255 };
+        }
+    } else {
+        let mut idx = 0usize;
+        let mut p = p0;
+        while idx < npix && p < data.len() {
+            let rep = data[p];
+            p += 1;
+            let count = (rep & 0x7F) as usize + 1;
+            if rep & 0x80 != 0 {
+                if p + bpp > data.len() {
+                    return None;
+                }
+                let px = &data[p..p + bpp];
+                p += bpp;
+                let (b, g, r) = (px[0], px[1], px[2]);
+                let a = if bpp == 4 { px[3] } else { 255 };
+                for _ in 0..count {
+                    if idx >= npix {
+                        break;
+                    }
+                    let o = idx * 4;
+                    pix[o] = r;
+                    pix[o + 1] = g;
+                    pix[o + 2] = b;
+                    pix[o + 3] = a;
+                    idx += 1;
+                }
+            } else {
+                for _ in 0..count {
+                    if idx >= npix {
+                        break;
+                    }
+                    if p + bpp > data.len() {
+                        return None;
+                    }
+                    let px = &data[p..p + bpp];
+                    p += bpp;
+                    let o = idx * 4;
+                    pix[o] = px[2];
+                    pix[o + 1] = px[1];
+                    pix[o + 2] = px[0];
+                    pix[o + 3] = if bpp == 4 { px[3] } else { 255 };
+                    idx += 1;
+                }
+            }
+        }
+    }
+    if !top {
+        // 底到顶存储：翻转行序。
+        let stride = width * 4;
+        let mut flipped = vec![0u8; npix * 4];
+        for y in 0..height {
+            let src = (height - 1 - y) * stride;
+            flipped[y * stride..(y + 1) * stride].copy_from_slice(&pix[src..src + stride]);
+        }
+        pix = flipped;
+    }
+    Some(png_from_rgba(width as u32, height as u32, &pix))
+}
+
+/// RGB565 → 8 位 RGB（低位复制补齐），对应 `_rgb565`。
+fn rgb565(v: u16) -> (u8, u8, u8) {
+    let r = (v >> 11) & 0x1F;
+    let g = (v >> 5) & 0x3F;
+    let b = v & 0x1F;
+    (
+        ((r << 3) | (r >> 2)) as u8,
+        ((g << 2) | (g >> 4)) as u8,
+        ((b << 3) | (b >> 2)) as u8,
+    )
+}
+
+/// DXT 颜色块调色板，对应 `_dxt_palette`。
+fn dxt_palette(c0: u16, c1: u16, allow_transparent: bool) -> [Rgba; 4] {
+    let (r0, g0, b0) = rgb565(c0);
+    let (r1, g1, b1) = rgb565(c1);
+    let p0 = [r0, g0, b0, 255];
+    let p1 = [r1, g1, b1, 255];
+    if allow_transparent && c0 <= c1 {
+        [
+            p0,
+            p1,
+            [
+                ((r0 as u16 + r1 as u16) / 2) as u8,
+                ((g0 as u16 + g1 as u16) / 2) as u8,
+                ((b0 as u16 + b1 as u16) / 2) as u8,
+                255,
+            ],
+            [0, 0, 0, 0],
+        ]
+    } else {
+        [
+            p0,
+            p1,
+            [
+                ((2 * r0 as u16 + r1 as u16) / 3) as u8,
+                ((2 * g0 as u16 + g1 as u16) / 3) as u8,
+                ((2 * b0 as u16 + b1 as u16) / 3) as u8,
+                255,
+            ],
+            [
+                ((r0 as u16 + 2 * r1 as u16) / 3) as u8,
+                ((g0 as u16 + 2 * g1 as u16) / 3) as u8,
+                ((b0 as u16 + 2 * b1 as u16) / 3) as u8,
+                255,
+            ],
+        ]
+    }
+}
+
+/// DXT5 的 8 个 alpha 插值，对应 `_dxt5_alpha_ramp`。
+fn dxt5_alpha_ramp(a0: u8, a1: u8) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[0] = a0;
+    out[1] = a1;
+    if a0 > a1 {
+        for i in 1..7 {
+            out[i + 1] = (((7 - i) as u16 * a0 as u16 + i as u16 * a1 as u16) / 7) as u8;
+        }
+    } else {
+        for i in 1..5 {
+            out[i + 1] = (((5 - i) as u16 * a0 as u16 + i as u16 * a1 as u16) / 5) as u8;
+        }
+        out[6] = 0;
+        out[7] = 255;
+    }
+    out
+}
+
+/// 取出 u32 位段掩码的起始位移与位宽；掩码为 0 时返回 `(0, 0)`。
+fn mask_shift(mask: u32) -> (u32, u32) {
+    if mask == 0 {
+        return (0, 0);
+    }
+    (mask.trailing_zeros(), mask.count_ones())
+}
+
+/// 位段通用抽取：从 `v` 的 `s` 位移 `n` 位宽取出并缩放到 0..255。
+fn extract_component(v: u64, s: u32, n: u32, default: u8) -> u8 {
+    if n == 0 {
+        return default;
+    }
+    let x = (v >> s) & ((1u64 << n) - 1);
+    (x * 255 / ((1u64 << n) - 1)) as u8
+}
+
+/// 纯标准库 DDS 解码（对应 `_decode_dds`）：DXT1 / DXT3 / DXT5 与未压缩 24 / 32 位。
+pub fn decode_dds_pure(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 128 || &data[..4] != b"DDS " {
+        return None;
+    }
+    let height = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
+    let width = u32::from_le_bytes([data[16], data[17], data[18], data[19]]);
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        return None;
+    }
+    let fourcc = &data[84..88];
+    let rgb_bits = u32::from_le_bytes([data[88], data[89], data[90], data[91]]);
+    let w = width as usize;
+    let h = height as usize;
+    if matches!(fourcc, b"DXT1" | b"DXT3" | b"DXT5") {
+        let block = if fourcc == b"DXT1" { 8 } else { 16 };
+        let bw = (w + 3) / 4;
+        let bh = (h + 3) / 4;
+        let need = 128usize.checked_add(bw.checked_mul(bh)?.checked_mul(block)?)?;
+        if data.len() < need {
+            return None;
+        }
+    } else if fourcc == b"\x00\x00\x00\x00" && matches!(rgb_bits, 24 | 32) {
+        let bpp = (rgb_bits / 8) as usize;
+        let need = 128usize.checked_add(w.checked_mul(h)?.checked_mul(bpp)?)?;
+        if data.len() < need {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    let stride = w.checked_mul(4)?;
+    let mut pix = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
+
+    if matches!(fourcc, b"DXT1" | b"DXT3" | b"DXT5") {
+        let is_dxt1 = fourcc == b"DXT1";
+        let is_dxt3 = fourcc == b"DXT3";
+        let block = if is_dxt1 { 8 } else { 16 };
+        let bw = (w + 3) / 4;
+        let bh = (h + 3) / 4;
+        let need = 128usize.checked_add(bw.checked_mul(bh)?.checked_mul(block)?)?;
+        if data.len() < need {
+            return None;
+        }
+        let mut off = 128usize;
+        for by in 0..bh {
+            let y0 = by * 4;
+            for bx in 0..bw {
+                let x0 = bx * 4;
+                if is_dxt1 {
+                    let c0 = u16::from_le_bytes([data[off], data[off + 1]]);
+                    let c1 = u16::from_le_bytes([data[off + 2], data[off + 3]]);
+                    let bits = u32::from_le_bytes([
+                        data[off + 4],
+                        data[off + 5],
+                        data[off + 6],
+                        data[off + 7],
+                    ]);
+                    let pal = dxt_palette(c0, c1, true);
+                    off += 8;
+                    for r in 0..4 {
+                        if y0 + r >= h {
+                            break;
+                        }
+                        let qb = ((bits >> (8 * r)) & 0xFF) as usize;
+                        for k in 0..4 {
+                            if x0 + k >= w {
+                                break;
+                            }
+                            let q = (qb >> (2 * k)) & 3;
+                            let c = pal[q];
+                            let o = (y0 + r) * stride + (x0 + k) * 4;
+                            pix[o..o + 4].copy_from_slice(&c);
+                        }
+                    }
+                } else if is_dxt3 {
+                    let alpha_off = off;
+                    let c0 = u16::from_le_bytes([data[off + 8], data[off + 9]]);
+                    let c1 = u16::from_le_bytes([data[off + 10], data[off + 11]]);
+                    let bits = u32::from_le_bytes([
+                        data[off + 12],
+                        data[off + 13],
+                        data[off + 14],
+                        data[off + 15],
+                    ]);
+                    let pal = dxt_palette(c0, c1, false);
+                    off += 16;
+                    for r in 0..4 {
+                        if y0 + r >= h {
+                            break;
+                        }
+                        for k in 0..4 {
+                            if x0 + k >= w {
+                                break;
+                            }
+                            let i = r * 4 + k;
+                            let n = (data[alpha_off + (i >> 1)] >> (4 * (i & 1))) & 0x0F;
+                            let c = pal[((bits >> (2 * i)) & 3) as usize];
+                            let o = (y0 + r) * stride + (x0 + k) * 4;
+                            pix[o] = c[0];
+                            pix[o + 1] = c[1];
+                            pix[o + 2] = c[2];
+                            pix[o + 3] = n * 17;
+                        }
+                    }
+                } else {
+                    let ramp = dxt5_alpha_ramp(data[off], data[off + 1]);
+                    let mut abits: u64 = 0;
+                    for j in 0..6 {
+                        abits |= (data[off + 2 + j] as u64) << (8 * j);
+                    }
+                    let c0 = u16::from_le_bytes([data[off + 8], data[off + 9]]);
+                    let c1 = u16::from_le_bytes([data[off + 10], data[off + 11]]);
+                    let bits = u32::from_le_bytes([
+                        data[off + 12],
+                        data[off + 13],
+                        data[off + 14],
+                        data[off + 15],
+                    ]);
+                    let pal = dxt_palette(c0, c1, false);
+                    off += 16;
+                    for r in 0..4 {
+                        if y0 + r >= h {
+                            break;
+                        }
+                        for k in 0..4 {
+                            if x0 + k >= w {
+                                break;
+                            }
+                            let i = r * 4 + k;
+                            let c = pal[((bits >> (2 * i)) & 3) as usize];
+                            let o = (y0 + r) * stride + (x0 + k) * 4;
+                            pix[o] = c[0];
+                            pix[o + 1] = c[1];
+                            pix[o + 2] = c[2];
+                            pix[o + 3] = ramp[((abits >> (3 * i)) & 7) as usize];
+                        }
+                    }
+                }
+            }
+        }
+        return Some(png_from_rgba(width, height, &pix));
+    }
+
+    if fourcc == b"\x00\x00\x00\x00" && matches!(rgb_bits, 24 | 32) {
+        let rmask = u32::from_le_bytes([data[92], data[93], data[94], data[95]]);
+        let gmask = u32::from_le_bytes([data[96], data[97], data[98], data[99]]);
+        let bmask = u32::from_le_bytes([data[100], data[101], data[102], data[103]]);
+        let amask = u32::from_le_bytes([data[104], data[105], data[106], data[107]]);
+        let bpp = (rgb_bits / 8) as usize;
+        let need = 128usize.checked_add(w.checked_mul(h)?.checked_mul(bpp)?)?;
+        if data.len() < need {
+            return None;
+        }
+        let n = w * h;
+        if rgb_bits == 24 && rmask == 0xFF0000 && gmask == 0xFF00 && bmask == 0xFF {
+            let src = &data[128..128 + n * 3];
+            for i in 0..n {
+                let o = i * 4;
+                pix[o] = src[i * 3 + 2];
+                pix[o + 1] = src[i * 3 + 1];
+                pix[o + 2] = src[i * 3];
+                pix[o + 3] = 255;
+            }
+            return Some(png_from_rgba(width, height, &pix));
+        }
+        if rgb_bits == 32
+            && rmask == 0xFF0000
+            && gmask == 0xFF00
+            && bmask == 0xFF
+            && amask == 0xFF000000
+        {
+            let src = &data[128..128 + n * 4];
+            for i in 0..n {
+                let o = i * 4;
+                pix[o] = src[i * 4 + 2];
+                pix[o + 1] = src[i * 4 + 1];
+                pix[o + 2] = src[i * 4];
+                pix[o + 3] = src[i * 4 + 3];
+            }
+            return Some(png_from_rgba(width, height, &pix));
+        }
+        let (rs, rb) = mask_shift(rmask);
+        let (gs, gb) = mask_shift(gmask);
+        let (bs, bb) = mask_shift(bmask);
+        let (as_, ab) = mask_shift(amask);
+        let src = &data[128..128 + n * bpp];
+        for i in 0..n {
+            let mut v: u64 = 0;
+            for j in 0..bpp {
+                v |= (src[i * bpp + j] as u64) << (8 * j);
+            }
+            let o = i * 4;
+            pix[o] = extract_component(v, rs, rb, 255);
+            pix[o + 1] = extract_component(v, gs, gb, 255);
+            pix[o + 2] = extract_component(v, bs, bb, 255);
+            pix[o + 3] = extract_component(v, as_, ab, 255);
+        }
+        return Some(png_from_rgba(width, height, &pix));
+    }
+    None
+}
+
+/// 对应 Python `_decode_pil(data, "TGA")`：优先用 `image` crate 解码 TGA 为 PNG，
+/// 失败时由 `decode_image` 回退到 [`decode_tga_pure`]。
+fn decode_tga_pillow_like(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() >= 18 && matches!(data[2], 2 | 10) && data[16] == 16 {
+        let (w, h, rgba) = imgio::decode_tga16_rgba(data)?;
+        return Some(png_from_rgba(w, h, &rgba));
+    }
+    let img = imgio::decode_dynamic(data, ImageFormat::Tga)?;
+    Some(dynamic_to_png_like_pillow(&img))
+}
+
+/// 对应 Python `decode_image`：任意常见贴图字节 → PNG 字节；无法处理时返回 `None`。
+///
+/// PNG / JPEG 直接透传；BMP / TGA / DDS 优先走等价 Pillow 的 `image` 解码，
+/// 失败时回退到同文件的纯标准库移植（`decode_*_pure`）。
+pub fn decode_image(data: &[u8]) -> Option<Vec<u8>> {
+    if data.is_empty() {
+        return None;
+    }
+    if data.len() >= 8 && data[..8] == imgio::PNG_MAGIC {
+        return Some(data.to_vec());
+    }
+    if data.len() >= 3 && data[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some(data.to_vec());
+    }
+    if data.len() >= 2 && &data[..2] == b"BM" {
+        if let Some(out) = decode_bmp_pillow_like(data) {
+            return Some(out);
+        }
+        return decode_bmp_pure(data);
+    }
+    if data.len() >= 4 && &data[..4] == b"DDS " {
+        if let Some(out) = decode_dds_pure(data) {
+            if dds_pillow_mode_has_alpha(data) {
+                return Some(out);
+            }
+            // Pillow 对没有 alpha 标志的 DDS 按 RGB 处理：把纯解码器给出的 alpha 清成 255。
+            if let Some((w, h, mut rgba)) = imgio::decode_png_rgba_bytes(&out) {
+                for px in rgba.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                return Some(png_from_rgba(w, h, &rgba));
+            }
+            return Some(out);
+        }
+        if let Some(img) = imgio::decode_dynamic(data, ImageFormat::Dds) {
+            return Some(dynamic_to_png_like_pillow(&img));
+        }
+        return None;
+    }
+    if imgio::looks_like_tga(data) {
+        if let Some(out) = decode_tga_pillow_like(data) {
+            return Some(out);
+        }
+        return decode_tga_pure(data);
+    }
+    None
+}
+
+/// DDS 在 Pillow 里的模式是否带 alpha（只看像素格式标志与 fourcc）。
+pub(crate) fn dds_pillow_mode_has_alpha(data: &[u8]) -> bool {
+    if data.len() < 128 || &data[..4] != b"DDS " {
+        return false;
+    }
+    let pfflags = u32::from_le_bytes([data[80], data[81], data[82], data[83]]);
+    let fourcc = &data[84..88];
+    let bits = u32::from_le_bytes([data[88], data[89], data[90], data[91]]);
+    if pfflags & 0x40 != 0 {
+        // DDPF_RGB：只有声明了 ALPHAPIXELS 才是 RGBA，否则 RGBA mask 也会被丢掉。
+        return pfflags & 0x1 != 0;
+    }
+    if pfflags & 0x20000 != 0 {
+        // DDPF_LUMINANCE：8 位是 L，16 位且带 alpha 才是 LA。
+        return bits == 16 && pfflags & 0x1 != 0;
+    }
+    if pfflags & 0x4 != 0 {
+        // DDPF_FOURCC：DXT1 / DXT3 / DXT5（含 DX10 的 BC1..BC3）在 Pillow 里都是 RGBA。
+        return matches!(fourcc, b"DXT1" | b"DXT3" | b"DXT5" | b"DX10");
+    }
+    false
+}
+
+/// 按 Pillow 的模式语义解码 DDS 成 RGBA，并返回该模式是否带 alpha。
+///
+/// DXT1 用纯标准库解码以保留 1 位透明；无 alpha 标志的格式把 alpha 清成 255。
+pub(crate) fn dds_pillow_rgba(data: &[u8]) -> Option<(u32, u32, Vec<u8>, bool)> {
+    let has_alpha = dds_pillow_mode_has_alpha(data);
+    let (w, h, mut rgba) = if let Some(out) = decode_dds_pure(data) {
+        imgio::decode_png_rgba_bytes(&out)?
+    } else {
+        let img = imgio::decode_dynamic(data, ImageFormat::Dds)?;
+        dynamic_to_rgba(img)
+    };
+    if !has_alpha {
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+    Some((w, h, rgba, has_alpha))
+}
+
+/// 按 Pillow 语义把任意字节解码成 RGBA（`decode_rgba` 的快路）。
+///
+/// BMP 走 `_bmp_pil` 规则（24 / 32 位保留第 4 字节 alpha）；DDS 走纯标准库
+/// 解码以保留 DXT1 的 1 位透明；其它格式交给 `image` crate。
+fn decode_rgba_like_pillow(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if data.len() >= 2 && &data[..2] == b"BM" {
+        if let Some(hdr) = parse_bmp_header(data) {
+            if hdr.dib >= 40 && matches!(hdr.bpp, 24 | 32) && matches!(hdr.comp, 0 | 3) {
+                let raw = decode_bmp_raw(data)?;
+                return Some((raw.width, raw.height, raw.rgba));
+            }
+        }
+        let img = imgio::decode_dynamic(data, ImageFormat::Bmp)?;
+        return Some(dynamic_to_rgba(img));
+    }
+    if data.len() >= 4 && &data[..4] == b"DDS " {
+        let (w, h, rgba, _) = dds_pillow_rgba(data)?;
+        return Some((w, h, rgba));
+    }
+    if imgio::looks_like_tga(data) {
+        if data.len() >= 18 && matches!(data[2], 2 | 10) && data[16] == 16 {
+            return imgio::decode_tga16_rgba(data);
+        }
+        let img = imgio::decode_dynamic(data, ImageFormat::Tga)?;
+        return Some(dynamic_to_rgba(img));
+    }
+    let (_, img) = imgio::decode_dynamic_guessed(data)?;
+    Some(dynamic_to_rgba(img))
+}
+
+/// 贴图字节 → `(宽, 高, 行列表)`，每行是 RGBA 四元组的列表；失败返回 `None`。
+///
+/// 对应 Python `decode_rgba(data, max_pixels=4 << 20)`：装过 Pillow 时直接解码，
+/// 解不开或没有 `image` 支持的格式时回退到纯 PNG 路径（BMP / TGA / DDS 先转 PNG）；
+/// 像素总数超过 `max_pixels` 时返回 `None`。每行是 `Vec<[u8; 4]>`，行序自上而下。
+pub fn decode_rgba(data: &[u8], max_pixels: usize) -> Option<(u32, u32, Vec<Vec<Rgba>>)> {
+    if data.is_empty() {
+        return None;
+    }
+    let (w, h, flat) = match decode_rgba_like_pillow(data) {
+        Some(v) => v,
+        None => {
+            let png = decode_image(data)?;
+            imgio::decode_png_rgba_bytes(&png)?
+        }
+    };
+    if w == 0 || h == 0 || (w as u64).saturating_mul(h as u64) > max_pixels as u64 {
+        return None;
+    }
+    let pixels: Vec<Rgba> = flat
+        .chunks_exact(4)
+        .map(|p| [p[0], p[1], p[2], p[3]])
+        .collect();
+    let rows: Vec<Vec<Rgba>> = pixels
+        .chunks(w as usize)
+        .take(h as usize)
+        .map(|r| r.to_vec())
+        .collect();
+    Some((w, h, rows))
+}
+
+/// PNG 透明度分布统计（Pillow 快路 + 纯标准库回退），对应 Python `png_alpha_stats`。
+///
+/// 返回 `(采样像素数, 透明像素数 a < 250, 半透明像素数 10 < a < 245)`；
+/// 没有 alpha（RGB / 灰度 / 无 tRNS 的调色板 / JPEG）返回 `None`。
+/// `image` 能解码时统计整张图（与 Pillow 一致），否则回退到 [`png_alpha_stats_pure`]。
+pub fn png_alpha_stats(data: &[u8]) -> Option<AlphaStats> {
+    let meta = imgio::png_meta(data)?;
+    let eligible = match meta.color_type {
+        4 | 6 => true,
+        3 => meta.has_trns && meta.has_plte,
+        _ => false,
+    };
+    if !eligible {
+        return None;
+    }
+    if let Some(img) = imgio::decode_dynamic(data, ImageFormat::Png) {
+        let rgba = img.to_rgba8();
+        return Some(imgio::alpha_stats_from_rgba(rgba.as_raw()));
+    }
+    png_alpha_stats_pure(data, 512)
+}
+
+/// 纯标准库的 PNG alpha 统计（对应 Python 的慢路径，支持 8 / 16 位与行采样）。
+pub fn png_alpha_stats_pure(data: &[u8], max_rows: usize) -> Option<AlphaStats> {
+    if data.len() < 8 || data[..8] != imgio::PNG_MAGIC {
+        return None;
+    }
+    let mut pos = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut bit_depth = 0u8;
+    let mut color_type = 0u8;
+    let mut interlace = 0u8;
+    let mut trns: Option<Vec<u8>> = None;
+    let mut idat = Vec::new();
+    while pos + 8 <= data.len() {
+        let ln =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let typ = [data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]];
+        let start = pos + 8;
+        let end = start.saturating_add(ln).min(data.len());
+        let body = &data[start..end];
+        if &typ == b"IHDR" {
+            if body.len() >= 13 {
+                width = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+                height = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+                bit_depth = body[8];
+                color_type = body[9];
+                interlace = body[12];
+            }
+        } else if &typ == b"IDAT" {
+            idat.extend_from_slice(body);
+        } else if &typ == b"tRNS" {
+            trns = Some(body.to_vec());
+        } else if &typ == b"IEND" {
+            break;
+        }
+        pos = pos.saturating_add(12).saturating_add(ln);
+    }
+    let lut: Option<Vec<u8>> = if color_type == 3 {
+        match &trns {
+            Some(t) if !t.is_empty() => {
+                let mut table = t.clone();
+                if table.len() < 256 {
+                    table.resize(256, 255);
+                } else {
+                    table.truncate(256);
+                }
+                Some(table)
+            }
+            _ => return None,
+        }
+    } else if !matches!(color_type, 4 | 6) {
+        return None;
+    } else {
+        None
+    };
+    if interlace != 0 || (!matches!(bit_depth, 8 | 16) && color_type != 3) {
+        return Some((1, 1, 1));
+    }
+    let raw = match imgio::zlib_decompress(&idat) {
+        Some(r) => r,
+        None => return Some((1, 1, 1)),
+    };
+    let (bpp, aoff): (usize, usize) = if color_type == 3 {
+        if bit_depth != 8 {
+            return Some((1, 1, 1));
+        }
+        (1, 0)
+    } else {
+        let ch = if color_type == 6 { 4usize } else { 2usize };
+        let bytes = (bit_depth / 8) as usize;
+        let bpp = ch * bytes;
+        (bpp, bpp - bytes)
+    };
+    let w = width as usize;
+    let h = height as usize;
+    let stride = w.checked_mul(bpp)?;
+    let need = h.checked_mul(stride.checked_add(1)?)?;
+    if raw.len() < need {
+        return Some((1, 1, 1));
+    }
+    let step = (h / max_rows.max(1)).max(1);
+    let filt: Vec<u8> = (0..h).map(|y| raw[y * (stride + 1)]).collect();
+    let unfilter = |y: usize, prev: Option<&[u8]>| -> Vec<u8> {
+        let base = y * (stride + 1) + 1;
+        let mut src = Vec::with_capacity(w);
+        for x in 0..w {
+            src.push(raw[base + aoff + x * bpp]);
+        }
+        let f = filt[y];
+        if f == 0 {
+            return src;
+        }
+        let mut out = vec![0u8; w];
+        if f == 1 {
+            let mut a = 0u32;
+            for x in 0..w {
+                a = (src[x] as u32 + a) & 255;
+                out[x] = a as u8;
+            }
+            return out;
+        }
+        let zeros = vec![0u8; w];
+        let up = prev.unwrap_or(&zeros);
+        if f == 2 {
+            for x in 0..w {
+                out[x] = src[x].wrapping_add(up[x]);
+            }
+            return out;
+        }
+        let mut a = 0i32;
+        let mut c = 0i32;
+        for x in 0..w {
+            let b = up[x] as i32;
+            if f == 3 {
+                a = (src[x] as i32 + ((a + b) >> 1)) & 255;
+            } else {
+                let mut pa = b - c;
+                let mut pb = a - c;
+                let pc = (pa + pb).abs();
+                pa = pa.abs();
+                pb = pb.abs();
+                let pr = if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                };
+                a = (src[x] as i32 + pr) & 255;
+            }
+            out[x] = a as u8;
+            c = b;
+        }
+        out
+    };
+    let mut n = 0u64;
+    let mut trans = 0u64;
+    let mut mid = 0u64;
+    let mut last_y: i64 = -1;
+    let mut last_row: Option<Vec<u8>> = None;
+    let mut t = 0usize;
+    while t < h {
+        let (mut y, mut prev): (usize, Option<Vec<u8>>) =
+            if last_y >= 0 && (t as i64 - last_y) <= step as i64 {
+                (last_y as usize + 1, last_row.clone())
+            } else {
+                let mut yy = t;
+                while yy > 0 && filt[yy] > 1 && yy > (last_y + 1) as usize {
+                    yy -= 1;
+                }
+                let pv = if yy as i64 == last_y + 1 {
+                    last_row.clone()
+                } else {
+                    None
+                };
+                (yy, pv)
+            };
+        let mut row: Option<Vec<u8>> = None;
+        while y <= t {
+            let r = unfilter(y, prev.as_deref());
+            prev = Some(r.clone());
+            row = Some(r);
+            y += 1;
+        }
+        let mut row = row.unwrap_or_else(|| prev.unwrap_or_default());
+        last_y = t as i64;
+        last_row = Some(row.clone());
+        if let Some(table) = &lut {
+            for v in row.iter_mut() {
+                *v = table[*v as usize];
+            }
+        }
+        n += row.len() as u64;
+        for &v in &row {
+            if v < 250 {
+                trans += 1;
+                if v > 10 && v < 245 {
+                    mid += 1;
+                }
+            }
+        }
+        t += step;
+    }
+    Some((n, trans, mid))
+}
+
+/// 可查找的图片扩展名（小写、带点），对应 Python `vrmio.IMAGE_EXTS`。
+pub const IMAGE_EXTS: [&str; 12] = [
+    ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".spa", ".sph", ".gif", ".webp", ".tif",
+    ".tiff",
+];
+
+/// 判断路径（按小写）是否以图片扩展名结尾，对应 Python 的 `endswith(IMAGE_EXTS)`。
+pub fn is_image_ext(path: &str) -> bool {
+    let low = path.to_lowercase();
+    IMAGE_EXTS.iter().any(|ext| low.ends_with(ext))
+}
+
+/// 懒建立的贴图文件名索引。
+#[derive(Debug, Default)]
+struct TextureIndex {
+    by_name: HashMap<String, Vec<PathBuf>>,
+    by_stem: HashMap<String, Vec<PathBuf>>,
+}
+
+/// 模型里记的贴图路径（相对模型所在文件夹）→ 磁盘上的文件。
+///
+/// 移植 Python `vrmio.TextureFinder`：依次试记录路径、模型文件夹里的同名文件、
+/// 子文件夹里的同名文件（不分大小写，扩展名可以不同）；索引按需建立。
+/// `find` 可以在多线程里调用（内部用互斥锁保护懒索引）。
+#[derive(Debug)]
+pub struct TextureFinder {
+    /// 模型所在文件夹。
+    pub base_dir: PathBuf,
+    /// 建立索引时最多看多少个文件（所有文件都计数，不只是图片）。
+    pub max_files: usize,
+    /// 建立索引时最多下钻多少层子文件夹。
+    pub max_depth: usize,
+    index: Mutex<Option<TextureIndex>>,
+}
+
+/// 类似 Python `os.path.splitext` 的切分（返回去扩展名的部分与扩展名）。
+fn py_splitext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i)
+            if i > 0 && !name[..i].chars().all(|c| c == '.') && !name[i + 1..].contains('/') =>
+        {
+            (&name[..i], &name[i..])
+        }
+        _ => (name, ""),
+    }
+}
+
+/// 建立索引时的递归状态。
+struct TextureWalk<'a> {
+    max_files: usize,
+    max_depth: usize,
+    n: usize,
+    stop: bool,
+    index: &'a mut TextureIndex,
+}
+
+/// 深度优先遍历文件夹，按 Python `os.walk` 的顺序收集图片文件名。
+fn walk_texture_dir(state: &mut TextureWalk<'_>, dir: &Path, depth: usize) {
+    if state.stop {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ft = match entry.file_type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if ft.is_dir() {
+            dirs.push((name, path));
+        } else if ft.is_file() {
+            files.push((name, path));
+        } else if ft.is_symlink() {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if meta.is_file() {
+                    files.push((name, path));
+                }
+            }
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    state.n += files.len();
+    for (name, path) in files {
+        let low = name.to_lowercase();
+        if is_image_ext(&low) {
+            state
+                .index
+                .by_name
+                .entry(low.clone())
+                .or_default()
+                .push(path.clone());
+            let stem = py_splitext(&low).0.to_string();
+            state.index.by_stem.entry(stem).or_default().push(path);
+        }
+    }
+    if state.n >= state.max_files {
+        state.stop = true;
+        return;
+    }
+    if depth >= state.max_depth {
+        return;
+    }
+    for (_, path) in dirs {
+        if state.stop {
+            break;
+        }
+        walk_texture_dir(state, &path, depth + 1);
+    }
+}
+
+impl TextureFinder {
+    /// 用默认上限（`max_files = 20000`，`max_depth = 6`）创建查找器。
+    pub fn new(base_dir: impl Into<PathBuf>) -> Self {
+        Self::with_limits(base_dir, 20000, 6)
+    }
+
+    /// 用指定上限创建查找器，对应 Python `TextureFinder(base_dir, max_files, max_depth)`。
+    pub fn with_limits(base_dir: impl Into<PathBuf>, max_files: usize, max_depth: usize) -> Self {
+        TextureFinder {
+            base_dir: base_dir.into(),
+            max_files,
+            max_depth,
+            index: Mutex::new(None),
+        }
+    }
+
+    /// 建立索引：收集小写文件名与去扩展名词干到路径列表的映射。
+    fn build_index(&self) -> TextureIndex {
+        let root = std::path::absolute(&self.base_dir).unwrap_or_else(|_| self.base_dir.clone());
+        let mut index = TextureIndex::default();
+        let mut state = TextureWalk {
+            max_files: self.max_files,
+            max_depth: self.max_depth,
+            n: 0,
+            stop: false,
+            index: &mut index,
+        };
+        walk_texture_dir(&mut state, &root, 0);
+        index
+    }
+
+    /// 查找贴图路径 → `(路径, how)`：`"exact"` 在记录位置，`"moved"` 按文件名在别处找到。
+    ///
+    /// 找不到返回 `(None, None)`，对应 Python `TextureFinder.find`。
+    pub fn find(&self, rel: &str) -> (Option<PathBuf>, Option<&'static str>) {
+        let normalized = rel.replace('\\', "/");
+        let rel = normalized.trim();
+        if rel.is_empty() {
+            return (None, None);
+        }
+        let is_abs = rel.starts_with('/') || Path::new(rel).is_absolute();
+        let candidate: PathBuf = if is_abs {
+            PathBuf::from(rel)
+        } else {
+            let mut p = self.base_dir.clone();
+            for part in rel.split('/').filter(|x| !x.is_empty()) {
+                p.push(part);
+            }
+            p
+        };
+        if candidate.is_file() {
+            return (Some(candidate), Some("exact"));
+        }
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let direct = self.base_dir.join(name);
+        if direct.is_file() {
+            return (Some(direct), Some("moved"));
+        }
+        let name_low = name.to_lowercase();
+        let cands: Vec<PathBuf> = {
+            let mut guard = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = Some(self.build_index());
+            }
+            let idx = guard.as_ref().unwrap();
+            if let Some(v) = idx.by_name.get(&name_low) {
+                v.clone()
+            } else {
+                let stem = py_splitext(&name_low).0;
+                idx.by_stem.get(stem).cloned().unwrap_or_default()
+            }
+        };
+        if cands.is_empty() {
+            return (None, None);
+        }
+        let want_all: Vec<String> = rel.split('/').map(|s| s.to_lowercase()).collect();
+        let want = &want_all[..want_all.len().saturating_sub(1)];
+        let base_abs =
+            std::path::absolute(&self.base_dir).unwrap_or_else(|_| self.base_dir.clone());
+        let mut best: Option<(PathBuf, usize, usize, String)> = None;
+        for p in cands {
+            let relp = p.strip_prefix(&base_abs).unwrap_or(&p);
+            let mut parts: Vec<String> = relp
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+                    _ => None,
+                })
+                .collect();
+            if parts.is_empty() {
+                parts.push(".".to_string());
+            }
+            let matches = want.iter().filter(|x| parts.contains(x)).count();
+            // Python 的评分是 (-匹配数, 路径段数, 路径字符串)，取最小。
+            let key = (
+                std::cmp::Reverse(matches),
+                parts.len(),
+                p.to_string_lossy().into_owned(),
+            );
+            let better = match &best {
+                None => true,
+                Some((_, bm, bl, bp)) => {
+                    key.0 .0 > *bm
+                        || (key.0 .0 == *bm && (key.1 < *bl || (key.1 == *bl && key.2 < *bp)))
+                }
+            };
+            if better {
+                best = Some((p, key.0 .0, key.1, key.2));
+            }
+        }
+        match best {
+            Some((p, _, _, _)) => (Some(p), Some("moved")),
+            None => (None, None),
+        }
+    }
+}
+
+/// 读取磁盘贴图，返回 `(bytes, mime)`；失败返回 `(None, None)`。
+///
+/// 对应 Python `vrmio.load_texture(path)`；mime 只会是 `"image/png"` / `"image/jpeg"`。
+pub fn load_texture(path: impl AsRef<Path>) -> (Option<Vec<u8>>, Option<&'static str>) {
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(_) => return (None, None),
+    };
+    if data.len() >= 8 && data[..8] == imgio::PNG_MAGIC {
+        return (Some(data), Some("image/png"));
+    }
+    if data.len() >= 3 && data[..3] == [0xFF, 0xD8, 0xFF] {
+        return (Some(data), Some("image/jpeg"));
+    }
+    let out = match decode_image(&data) {
+        Some(o) => o,
+        None => return (None, None),
+    };
+    let mime = if out.len() >= 8 && out[..8] == imgio::PNG_MAGIC {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    (Some(out), Some(mime))
+}
+
+/// 按魔数选择扩展名并写出贴图，返回实际写出的路径。
+///
+/// 对应 Python `vrmio.save_image(data, path)`：PNG → `.png`、JPEG → `.jpg`、
+/// WebP → `.webp`、KTX2 → `.ktx2`，其它保持原路径。
+pub fn save_image(data: &[u8], path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let path = path.as_ref();
+    let ext = if data.len() >= 8 && data[..8] == imgio::PNG_MAGIC {
+        Some("png")
+    } else if data.len() >= 3 && data[..3] == [0xFF, 0xD8, 0xFF] {
+        Some("jpg")
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("webp")
+    } else if data.len() >= 4 && &data[..4] == b"\xabKTX" {
+        Some("ktx2")
+    } else {
+        None
+    };
+    let out = match ext {
+        Some(e) => path.with_extension(e),
+        None => path.to_path_buf(),
+    };
+    std::fs::write(&out, data)?;
+    Ok(out)
 }

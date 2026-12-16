@@ -12,3 +12,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror.workspace = true
 encoding_rs.workspace = true
+# 图片编解码：只启用本 crate 实际用到的格式，关闭默认特性，避免引入 AVIF / EXR 等大依赖。
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tga", "dds", "jpeg", "gif", "webp", "tiff"] }
+# 纯 PNG 回退路径与编码需要与 Python zlib 兼容的压缩 / 解压。
+flate2 = "1"
