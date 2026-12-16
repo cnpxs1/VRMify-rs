@@ -50,12 +50,20 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 - [x] `convert/vrmconv/mesh.py`（7 个真实模型权重全量对照一致）
 - [x] `convert/vrmconv/autophys.py`、`checks.py`（7 个真实模型 needed/report 对照一致）
 - [x] `convert/vrmconv/vrm_ext.py`
-- [ ] `convert/vrmconv/*`：materials / expressions / morphbake / springbone / springbone_v0（并行移植中）
-- [ ] `convert/pmx2vrm.py` 主流程与 VRM 0.x、Tune（`vrm_edit.py`）
-- [ ] 其它输入格式：FBX、unitypackage、uemodel、psk、xps
+- [x] `convert/vrmconv/*`：materials / expressions / morphbake / springbone / springbone_v0
+- [x] `convert/pmx2vrm.py` 主流程：`pmx2vrm.rs` + CLI `vrmify convert`
+- [x] 7 个参考 PMX ×（VRM 1.0 / VRM 0.x）= **14/14 语义对照通过**
+      （glTF JSON、accessor 数值、图片解码像素；PNG 重新编码导致字节不同）
+- [ ] Tune（`convert/vrm_edit.py`）
+- [x] uemodel 输入链路（`formats/uemodelio.py` + `convert/uemodel2pmx.py`，含 ZSTD）
+- [ ] 其它输入格式：FBX、unitypackage、psk、xps（`pskio.rs` / `xpsio.rs` 已有未完成草稿）
 - [ ] `pipeline.py`：压缩包、输出目录、并发、其它格式选项
 - [ ] `ui/server.py` → Rust API；Tauri 壳 + 现有前端
 - [ ] 对照测试全部通过后撤掉 Python
+
+已知有意差异：Rust 的 `human_b` 用 `BTreeMap`，VRM 0.x 扩展里的
+`humanoid.humanBones` 与 `blendShapeGroups` 数组顺序与 Python 不同（按名字解释，
+顺序无语义）；对照脚本对这两个数组排序后比较。图片 PNG 编码器不同（像素相同）。
 
 ## 与 Python 的有意差异
 

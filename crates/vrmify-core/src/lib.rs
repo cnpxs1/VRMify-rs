@@ -13,6 +13,7 @@ pub mod materials;
 pub mod mathutil;
 pub mod mesh;
 pub mod morphbake;
+pub mod pmx2vrm;
 pub mod skeleton;
 pub mod springbone;
 pub mod springbone_v0;
