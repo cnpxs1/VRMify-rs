@@ -7,6 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# preserve_order：保持与 Python dict 相同的对象键输出顺序；
+# float_roundtrip：浮点解析与 Python 的 json.loads 一样逐位正确舍入（默认快速解析可能差 1 ULP）。
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror.workspace = true
 encoding_rs.workspace = true
