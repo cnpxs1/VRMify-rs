@@ -4764,14 +4764,10 @@ mod tests {
         let mut model = Model::new("test");
         model.bones = bones.clone();
         model.rigid_bodies = rbs;
-        let human_b: BTreeMap<String, usize> = [
-            ("hips", 0usize),
-            ("head", 1),
-            ("leftUpperLeg", 2),
-        ]
-        .iter()
-        .map(|(k, v)| (k.to_string(), *v))
-        .collect();
+        let human_b: BTreeMap<String, usize> = [("hips", 0usize), ("head", 1), ("leftUpperLeg", 2)]
+            .iter()
+            .map(|(k, v)| (k.to_string(), *v))
+            .collect();
         let cfg = SpringConfig {
             leg_proxy: false,
             ..SpringConfig::default()

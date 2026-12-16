@@ -165,12 +165,7 @@ fn morph_material_multiply_add_and_rate() {
     // 多次操作按顺序累加，并夹到 0..1。
     let mut add2 = [0.0f32; 28];
     add2[0] = 0.5;
-    let r = materials::morph_material(
-        &m2,
-        &[op(0, 1, add2, 1.0), op(0, 1, add2, 1.0)],
-        0,
-    )
-    .unwrap();
+    let r = materials::morph_material(&m2, &[op(0, 1, add2, 1.0), op(0, 1, add2, 1.0)], 0).unwrap();
     assert_eq!(r.0[0], 1.0);
 }
 
@@ -211,7 +206,15 @@ fn dead_alpha0_materials_prunes_only_unreachable_hidden() {
 
 #[test]
 fn inner_mouth_names_match_python() {
-    for name in ["口内", "口腔", "口", "teeth", "tongue", "inner_mouth", "口裏"] {
+    for name in [
+        "口内",
+        "口腔",
+        "口",
+        "teeth",
+        "tongue",
+        "inner_mouth",
+        "口裏",
+    ] {
         let m = material(name, 1.0, 0, 3);
         assert!(materials::is_inner_mouth(&m), "{}", name);
     }
@@ -234,11 +237,7 @@ fn sphere(
         let th = std::f64::consts::PI * i as f64 / n as f64;
         for j in 0..2 * n {
             let ph = std::f64::consts::PI * j as f64 / n as f64;
-            let d = [
-                th.sin() * ph.cos(),
-                th.cos(),
-                th.sin() * ph.sin(),
-            ];
+            let d = [th.sin() * ph.cos(), th.cos(), th.sin() * ph.sin()];
             let pos = [
                 (center[0] + radius * d[0]) as f32,
                 (center[1] + radius * d[1]) as f32,
@@ -592,28 +591,16 @@ fn only_covered_uv_area_counts() {
     std::fs::write(dir.join("atlas.png"), &png).unwrap();
 
     let quad = |u0: f32, u1: f32| -> Vec<Vertex> {
-        [
-            (u0, 0.1),
-            (u1, 0.1),
-            (u1, 0.9),
-            (u0, 0.9),
-        ]
-        .iter()
-        .map(|&(u, v)| vertex([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [u, v], vec![]))
-        .collect()
+        [(u0, 0.1), (u1, 0.1), (u1, 0.9), (u0, 0.9)]
+            .iter()
+            .map(|&(u, v)| vertex([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [u, v], vec![]))
+            .collect()
     };
     let mut model = Model::new("uv_alpha");
-    model.vertices = [
-        quad(0.05, 0.45),
-        quad(0.55, 0.70),
-        quad(0.80, 0.95),
-    ]
-    .concat();
+    model.vertices = [quad(0.05, 0.45), quad(0.55, 0.70), quad(0.80, 0.95)].concat();
     for q in 0..3u32 {
         let b = 4 * q;
-        model
-            .faces
-            .extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+        model.faces.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
     }
     model.materials = ["body", "veil", "emote"]
         .iter()

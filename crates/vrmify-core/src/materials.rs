@@ -49,7 +49,9 @@ fn skin_mat_re() -> &'static Pattern {
 
 fn skin_trans_excl_re() -> &'static Pattern {
     static RE: OnceLock<Pattern> = OnceLock::new();
-    RE.get_or_init(|| Pattern::compile_ci(r"transparent|shadow|透|影").expect("皮肤排除正则应可编译"))
+    RE.get_or_init(|| {
+        Pattern::compile_ci(r"transparent|shadow|透|影").expect("皮肤排除正则应可编译")
+    })
 }
 
 fn eye_envmap_re() -> &'static Pattern {
@@ -184,7 +186,13 @@ const SHARED_TOON: [(i32, ([u8; 3], [u8; 3])); 6] = [
 /// 共享 toon 的 `(亮色, 暗色)`（0～1），未知编号返回 `None`。
 fn shared_toon(t: i32) -> Option<([f64; 3], [f64; 3])> {
     let (top, bot) = SHARED_TOON.iter().find(|(k, _)| *k == t)?.1;
-    let conv = |c: [u8; 3]| [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0];
+    let conv = |c: [u8; 3]| {
+        [
+            c[0] as f64 / 255.0,
+            c[1] as f64 / 255.0,
+            c[2] as f64 / 255.0,
+        ]
+    };
     Some((conv(top), conv(bot)))
 }
 
@@ -216,20 +224,13 @@ pub fn toon_column(rows: &[Vec<[u8; 4]>], w: usize, h: usize) -> Vec<[f64; 3]> {
                 }
             }
         }
-        out.push([
-            r as f64 / denom,
-            g as f64 / denom,
-            b as f64 / denom,
-        ]);
+        out.push([r as f64 / denom, g as f64 / denom, b as f64 / denom]);
     }
     out
 }
 
 /// 贴图字节 → `(宽, 高, toon 垂直采样列)`；空数据、解码失败或超过 `max_pixels` 返回 `None`。
-pub fn toon_column_info(
-    data: &[u8],
-    max_pixels: usize,
-) -> Option<(u32, u32, Vec<[f64; 3]>)> {
+pub fn toon_column_info(data: &[u8], max_pixels: usize) -> Option<(u32, u32, Vec<[f64; 3]>)> {
     if data.is_empty() {
         return None;
     }
@@ -537,9 +538,7 @@ pub fn one_sided_layers_with(
     let mats = &model.materials;
     if vertices.is_empty()
         || bones.is_empty()
-        || !mats
-            .iter()
-            .any(|m| m.faces >= 3 && (m.flag & 0x01) == 0)
+        || !mats.iter().any(|m| m.faces >= 3 && (m.flag & 0x01) == 0)
     {
         return BTreeMap::new();
     }
@@ -1038,7 +1037,11 @@ pub fn double_walled_blend_with(
                     (a[1] + b[1] + c[1]) / 3.0,
                     (a[2] + b[2] + c[2]) / 3.0,
                 ];
-                if p[0] >= bx0 && p[0] <= bx1 && p[1] >= by0 && p[1] <= by1 && p[2] >= bz0
+                if p[0] >= bx0
+                    && p[0] <= bx1
+                    && p[1] >= by0
+                    && p[1] <= by1
+                    && p[2] >= bz0
                     && p[2] <= bz1
                 {
                     let ck = cell_of(p, cell);
@@ -1064,8 +1067,7 @@ pub fn double_walled_blend_with(
             continue;
         };
         let vp = pos64(&vobj.pos);
-        if vp[0] < bx0 || vp[0] > bx1 || vp[1] < by0 || vp[1] > by1 || vp[2] < bz0 || vp[2] > bz1
-        {
+        if vp[0] < bx0 || vp[0] > bx1 || vp[1] < by0 || vp[1] > by1 || vp[2] < bz0 || vp[2] > bz1 {
             continue;
         }
         let ck = cell_of(vp, cell);
@@ -1093,8 +1095,7 @@ pub fn double_walled_blend_with(
             'search: for dx in -1..=1i64 {
                 for dy in -1..=1i64 {
                     for dz in -1..=1i64 {
-                        let Some(bucket) =
-                            grid.get(&(f.cell.0 + dx, f.cell.1 + dy, f.cell.2 + dz))
+                        let Some(bucket) = grid.get(&(f.cell.0 + dx, f.cell.1 + dy, f.cell.2 + dz))
                         else {
                             continue;
                         };
@@ -1151,11 +1152,7 @@ pub fn double_walled_blend_with(
 /// PMX 材质表情：运算 0 = 乘算（基础 × 值），1 = 加算（基础 + 值）；28 个值里
 /// `[0:4]` 是漫反射 RGBA、`[8:11]` 是环境色。グループ里的比率按「基础 → 目标」
 /// 线性插值。没有作用到这个材质返回 `None`。表达式阶段也复用此函数。
-pub fn morph_material(
-    mat: &Material,
-    ops: &[MaterialOp],
-    mi: i32,
-) -> Option<([f64; 4], [f64; 3])> {
+pub fn morph_material(mat: &Material, ops: &[MaterialOp], mi: i32) -> Option<([f64; 4], [f64; 3])> {
     let mut dif = [
         mat.diffuse[0] as f64,
         mat.diffuse[1] as f64,
@@ -1705,10 +1702,7 @@ impl<'a> MaterialBuilder<'a> {
                     want.push(idx);
                 }
             }
-            if mat.toon_flag == 0
-                && self.has_tex_path(mat.toon)
-                && !want_toon.contains(&mat.toon)
-            {
+            if mat.toon_flag == 0 && self.has_tex_path(mat.toon) && !want_toon.contains(&mat.toon) {
                 want_toon.push(mat.toon);
             }
         }
@@ -1808,11 +1802,7 @@ impl<'a> MaterialBuilder<'a> {
     }
 
     /// MMD 显示色（[`mmd_color`]）→ MToon 的 `(亮部 RGBA, 阴影 RGB, shift, toony)`。
-    pub fn lit_shade(
-        &mut self,
-        mat: &Material,
-        color: [f64; 4],
-    ) -> ([f64; 4], [f64; 3], f64, f64) {
+    pub fn lit_shade(&mut self, mat: &Material, color: [f64; 4]) -> ([f64; 4], [f64; 3], f64, f64) {
         let Some(tp) = self.toon_params(mat) else {
             // 没有可用的 toon：实际几乎都是眼睛、高光、眉睫、嘴、表情贴片。按二次元的
             // 惯例（原生 VRoid 的眼睛、眉毛阴影色都是白）不画阴影，不然一进投影眼睛就发黑。
@@ -1852,11 +1842,7 @@ impl<'a> MaterialBuilder<'a> {
         let s = self.face_start.get(mi_).copied().unwrap_or(0);
         let faces = &self.model.faces;
         let verts = &self.model.vertices;
-        let count = if mat.faces > 0 {
-            mat.faces as usize
-        } else {
-            0
-        };
+        let count = if mat.faces > 0 { mat.faces as usize } else { 0 };
         let mut mask = vec![false; w * h];
         let mut t = s;
         while t + 2 < s.saturating_add(count) && t + 2 < faces.len() {
@@ -1953,9 +1939,7 @@ impl<'a> MaterialBuilder<'a> {
         if morph_reveal {
             // 默认隐藏、靠材质表情显示的部件：用 MASK，显示出来时就是普通的不透明材质。
             if let Some(s) = st {
-                if see_through(Some(s))
-                    && s.2 as f64 >= ((s.0 - s.1 + s.2) as f64) * 0.3
-                {
+                if see_through(Some(s)) && s.2 as f64 >= ((s.0 - s.1 + s.2) as f64) * 0.3 {
                     return "BLEND";
                 }
             }
@@ -2076,7 +2060,9 @@ impl<'a> MaterialBuilder<'a> {
         };
         let edge = if let Some(o) = ov.outline {
             if o {
-                if edge_mm <= 0.0 && ov.outline_width_mm.is_none() && self.outline_width_mm.is_none()
+                if edge_mm <= 0.0
+                    && ov.outline_width_mm.is_none()
+                    && self.outline_width_mm.is_none()
                 {
                     edge_mm = 1.0;
                 }
@@ -2139,14 +2125,8 @@ impl<'a> MaterialBuilder<'a> {
             mt.insert("transparentWithZWrite".into(), Value::Bool(false));
             mt.insert("renderQueueOffsetNumber".into(), json!(rq));
             mt.insert("shadeColorFactor".into(), json!(lin_rgb(&shade)));
-            mt.insert(
-                "shadingShiftFactor".into(),
-                json!(round_digits(shift, 4)),
-            );
-            mt.insert(
-                "shadingToonyFactor".into(),
-                json!(round_digits(toony, 4)),
-            );
+            mt.insert("shadingShiftFactor".into(), json!(round_digits(shift, 4)));
+            mt.insert("shadingToonyFactor".into(), json!(round_digits(toony, 4)));
             mt.insert("giEqualizationFactor".into(), json!(0.9));
             mt.insert(
                 "matcapFactor".into(),
@@ -2168,10 +2148,7 @@ impl<'a> MaterialBuilder<'a> {
                 "outlineWidthFactor".into(),
                 json!(if edge { edge_mm * 0.001 } else { 0.0 }),
             );
-            mt.insert(
-                "outlineColorFactor".into(),
-                json!(lin_rgb(&edge_color)),
-            );
+            mt.insert("outlineColorFactor".into(), json!(lin_rgb(&edge_color)));
             mt.insert("outlineLightingMixFactor".into(), json!(1.0));
             if ti >= 0 {
                 let mut o = Map::new();
@@ -2205,10 +2182,7 @@ impl<'a> MaterialBuilder<'a> {
             // 0.x：smoothstep(shift, shift + 1 − toony, N·L)，换算成同样的交界和宽度。
             fp.insert(
                 "_ShadeShift".into(),
-                json!(round_digits(
-                    (-shift - (1.0 - toony)).clamp(-1.0, 1.0),
-                    4
-                )),
+                json!(round_digits((-shift - (1.0 - toony)).clamp(-1.0, 1.0), 4)),
             );
             fp.insert(
                 "_ShadeToony".into(),
@@ -2255,10 +2229,7 @@ impl<'a> MaterialBuilder<'a> {
             fp.insert("_ZWrite".into(), json!(if blend { 0.0 } else { 1.0 }));
             fp.insert("_AlphaToMask".into(), json!(0.0));
             let mut vp = Map::new();
-            vp.insert(
-                "_Color".into(),
-                json!([diff[0], diff[1], diff[2], diff[3]]),
-            );
+            vp.insert("_Color".into(), json!([diff[0], diff[1], diff[2], diff[3]]));
             vp.insert(
                 "_ShadeColor".into(),
                 json!([shade[0], shade[1], shade[2], 1.0]),
@@ -2331,12 +2302,7 @@ impl<'a> MaterialBuilder<'a> {
             .collect();
         if !targets.is_empty() {
             let pool: BTreeSet<usize> = self.blend_mats.keys().copied().collect();
-            let dw = double_walled_blend(
-                self.model,
-                &targets,
-                Some(&pool),
-                self.scale,
-            );
+            let dw = double_walled_blend(self.model, &targets, Some(&pool), self.scale);
             self.double_walled = dw;
             let keys: Vec<usize> = self.double_walled.keys().copied().collect();
             for mi in keys {
@@ -2411,7 +2377,10 @@ impl<'a> MaterialBuilder<'a> {
             if !active && (max_size > 0 || jpeg) {
                 // formats 的 TextureOptimizer 用「是否启用选项」判断 active，没有 Pillow
                 // 缺失这一状态；保留该分支以对齐 Python 文案。
-                log.log("贴图：未安装 Pillow，缩小贴图和 JPEG 存储未生效", Some("warn"));
+                log.log(
+                    "贴图：未安装 Pillow，缩小贴图和 JPEG 存储未生效",
+                    Some("warn"),
+                );
             } else if let Some(s) = opt.summary() {
                 log.log(s, None);
             }
@@ -2524,12 +2493,7 @@ impl<'a> MaterialBuilder<'a> {
 }
 
 fn join_names(names: &[String]) -> String {
-    let mut s = names
-        .iter()
-        .take(6)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("、");
+    let mut s = names.iter().take(6).cloned().collect::<Vec<_>>().join("、");
     if names.len() > 6 {
         s.push('…');
     }

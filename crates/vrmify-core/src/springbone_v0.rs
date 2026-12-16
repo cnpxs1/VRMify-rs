@@ -795,10 +795,7 @@ mod tests {
         assert_eq!(grp["colliderGroups"], json!([0]));
         assert_eq!(grp["center"], json!(0));
         assert_eq!(grp["stiffiness"], json!(1.0));
-        assert_eq!(
-            grp["gravityDir"],
-            json!({"x": 0.0, "y": -1.0, "z": 0.0})
-        );
+        assert_eq!(grp["gravityDir"], json!({"x": 0.0, "y": -1.0, "z": 0.0}));
     }
 
     #[test]
@@ -811,10 +808,7 @@ mod tests {
             bone("tail", 3, [0.0, 0.5, 0.0]),
         ];
         let mut tree = make_tree(&bones);
-        let vweights: VertexWeights = vec![
-            vec![(2usize, 1.0)],
-            vec![(0usize, 1.0)],
-        ];
+        let vweights: VertexWeights = vec![vec![(2usize, 1.0)], vec![(0usize, 1.0)]];
         let mut ext = json!({
             "springs": [{"name": "s", "joints": [
                 {"node": 1}, {"node": 3}, {"node": 4}
