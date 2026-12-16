@@ -18,4 +18,5 @@ pub mod skeleton;
 pub mod springbone;
 pub mod springbone_v0;
 pub mod uemodel2pmx;
+pub mod vrm_edit;
 pub mod vrm_ext;

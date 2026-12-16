@@ -82,6 +82,22 @@ enum Cli {
         #[arg(long)]
         quiet: bool,
     },
+    /// 打印 Tune 面板需要的模型信息（JSON）。
+    Describe {
+        vrm: std::path::PathBuf,
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// 把 Tune 调整（JSON 文件）套到 VRM 上。
+    Apply {
+        vrm: std::path::PathBuf,
+        edits: std::path::PathBuf,
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        /// 允许 edits 文件为空（等价于 {}）
+        #[arg(long)]
+        allow_empty: bool,
+    },
 }
 
 fn main() {
@@ -234,6 +250,57 @@ fn main() {
                         stats.vertices
                     );
                 }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cli::Describe { vrm, out } => match vrmify_core::vrm_edit::describe(&vrm) {
+            Ok(info) => {
+                let s = serde_json::to_string_pretty(&info).expect("序列化 describe");
+                match out {
+                    Some(p) => {
+                        if let Err(e) = std::fs::write(&p, s) {
+                            eprintln!("error: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    None => println!("{s}"),
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        },
+        Cli::Apply {
+            vrm,
+            edits,
+            out,
+            allow_empty,
+        } => {
+            let raw = match std::fs::read_to_string(&edits) {
+                Ok(s) if !s.trim().is_empty() => s,
+                Ok(_) if allow_empty => "{}".to_string(),
+                Ok(_) => {
+                    eprintln!("error: edits 文件为空（需要 --allow-empty 才按 {{}} 处理）");
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let value: serde_json::Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: edits JSON 解析失败：{e}");
+                    std::process::exit(1);
+                }
+            };
+            match vrmify_core::vrm_edit::apply(&vrm, &value, out.as_deref()) {
+                Ok(n) => println!("已应用 {n} 项调整"),
                 Err(e) => {
                     eprintln!("error: {e}");
                     std::process::exit(1);
