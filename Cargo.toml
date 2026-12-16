@@ -5,6 +5,7 @@ members = [
     "crates/vrmify-rules",
     "crates/vrmify-core",
     "crates/vrmify-cli",
+    "crates/vrmify-server",
 ]
 
 [workspace.package]
