@@ -1,0 +1,60 @@
+# VRMify Rust 重写（方案 A）
+
+目标：后端与转换核心改为 Rust；桌面壳用 Tauri；3D 预览继续使用现有
+`ui/web` + `ui/viewer` + three-vrm。迁移期间 Python 实现保留为 oracle（对照基准），
+对照测试通过后逐步撤掉 Python。
+
+## 分层
+
+```
+vrmify-formats   格式读写（PMX、GLB/VRM、FBX、PSK、XPS、uemodel、压缩包、图像）
+vrmify-rules     JSON 转换规则引擎
+vrmify-core      领域层：vrmconv 各阶段、Tune、校验；不依赖 UI / 网络 / Tauri
+vrmify-cli       clap 命令行（第一阶段的“前端”）
+vrmify-api       传输无关的命令 / 事件模型（serde）
+vrmify-server    可选：axum 暴露现有 /api/* 与长轮询事件
+src-tauri        Tauri 壳，直接调用 vrmify-core 或加载本地 HTTP 页面
+```
+
+约束：
+
+- `vrmify-core` 不得依赖 Tauri、axum、webview。
+- 现有 `ui/web` 只通过 HTTP 接口与后端通信（见 `ui/server.py` 顶部列表），
+  新后端的接口语义要与之一致；之后换成 Tauri command 时只换适配层。
+- 磁盘数据格式保持兼容：`settings.json`、`edits.json`、`edits/`、预览缓存。
+- 预览引擎沿用 three-vrm，不在迁移阶段更换；物理参数保持 VRM 原始语义。
+
+## 对照测试
+
+Python 实现是行为基准。`.docs` 目录下的参考模型（git 忽略）解压到
+`.docs/extracted`；Python 生成的结果放 `.docs/baseline`，Rust 中间产物放
+`.docs/parity`。
+
+```powershell
+py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对照
+```
+
+目前通过项（7 个参考 PMX，含 2 个道具模型）：
+
+- PMX 读取：`Model` 全字段与 Python `pmxio.read_pmx` 一致。
+- PMX 写出：Rust read→write 与 Python read→write 字节完全一致。
+
+## 进度
+
+- [x] Cargo workspace：`vrmify-formats` / `vrmify-rules` / `vrmify-core` / `vrmify-cli`
+- [x] `formats/pmxio.py` 读取 + 写出 + `detect_winding` / `read_pmx_textures`
+- [x] `convert/vrmconv/mathutil.py`
+- [ ] `formats/vrmio.py`（GLB/glTF 容器）
+- [ ] `convert/rules/__init__.py`
+- [ ] `convert/vrmconv/*`：humanoid / skeleton / mesh / materials / expressions /
+      morphbake / springbone / springbone_v0 / autophys / checks / textures / vrm_ext
+- [ ] `convert/pmx2vrm.py` 主流程与 VRM 0.x、Tune（`vrm_edit.py`）
+- [ ] 其它输入格式：FBX、unitypackage、uemodel、psk、xps
+- [ ] `pipeline.py`：压缩包、输出目录、并发、其它格式选项
+- [ ] `ui/server.py` → Rust API；Tauri 壳 + 现有前端
+- [ ] 对照测试全部通过后撤掉 Python
+
+## 与 Python 的有意差异
+
+- PMX 写出时冲击表情（morph kind 10）按规范写 `local` 字节。Python 写出侧漏了
+  这个字节，和它自己的读取侧不一致；参考模型里没有这类表情，因此对照结果一致。
