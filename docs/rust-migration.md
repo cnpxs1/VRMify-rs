@@ -43,11 +43,14 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 
 - [x] Cargo workspace：`vrmify-formats` / `vrmify-rules` / `vrmify-core` / `vrmify-cli`
 - [x] `formats/pmxio.py` 读取 + 写出 + `detect_winding` / `read_pmx_textures`
-- [x] `convert/vrmconv/mathutil.py`
-- [ ] `formats/vrmio.py`（GLB/glTF 容器）
-- [ ] `convert/rules/__init__.py`
-- [ ] `convert/vrmconv/*`：humanoid / skeleton / mesh / materials / expressions /
-      morphbake / springbone / springbone_v0 / autophys / checks / textures / vrm_ext
+- [x] `convert/vrmconv/mathutil.py`、统一日志接口 `logging.rs`
+- [x] `formats/vrmio.py`（GLB/glTF 容器 + 图片编解码）、`formats/imgio.py`、`textures.py` 的瘦身能力
+- [x] `convert/rules/__init__.py`（Rust oracle 对照 202/202）
+- [x] `convert/vrmconv/humanoid.py`、`skeleton.py`（7 个真实模型 humanoid 映射与 T-pose 对照一致）
+- [x] `convert/vrmconv/mesh.py`（7 个真实模型权重全量对照一致）
+- [x] `convert/vrmconv/autophys.py`、`checks.py`（7 个真实模型 needed/report 对照一致）
+- [x] `convert/vrmconv/vrm_ext.py`
+- [ ] `convert/vrmconv/*`：materials / expressions / morphbake / springbone / springbone_v0（并行移植中）
 - [ ] `convert/pmx2vrm.py` 主流程与 VRM 0.x、Tune（`vrm_edit.py`）
 - [ ] 其它输入格式：FBX、unitypackage、uemodel、psk、xps
 - [ ] `pipeline.py`：压缩包、输出目录、并发、其它格式选项
