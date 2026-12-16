@@ -1,0 +1,5 @@
+# Tauri 构建时在 crate 内生成的权限 / 配置 schema，不需要提交
+/gen/schemas
+
+# 如果单独在本目录执行 cargo 构建
+/target/
