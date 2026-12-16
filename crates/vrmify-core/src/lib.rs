@@ -4,3 +4,4 @@
 //! Tauri command、CLI）都只是包在本 crate 外面的薄适配层。
 
 pub mod mathutil;
+pub mod logging;
