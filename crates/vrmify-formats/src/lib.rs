@@ -6,5 +6,7 @@
 pub mod imgio;
 pub mod model;
 pub mod pmxio;
+pub mod pskio;
 pub mod uemodelio;
 pub mod vrmio;
+pub mod xpsio;
