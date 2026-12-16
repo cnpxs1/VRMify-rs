@@ -62,7 +62,9 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 - [x] `pipeline.py` / `parallel.rs` / `archive.rs`：压缩包、输出目录、并发、其它格式选项
 - [x] `ui/server.py` → Rust HTTP 后端 `vrmify-server`（`/api/*`、长轮询事件、预览缓存、Tune、规则、上传）
 - [x] `ui/app.py` → Tauri 2 桌面壳 `vrmify-desktop`（Rust 启动 `vrmify-server`，WebView 加载 `ui/web` + three-vrm）
-- [ ] `logtext.py`、`pmx_preview.py`、`longpath.py`（可选/后续）
+- [x] `pmx_preview.py`：`pmx_preview.rs` + CLI `pmx-preview` + 服务器 target=pmx 直通预览；
+      7/7 真实模型预览 GLB 语义对照通过
+- [ ] `logtext.py`、`longpath.py`（可选/后续）
 - [ ] 逐步撤掉 Python（Python 版目前仍保留为 oracle / 参考实现）
 
 ## 运行 Rust 版
@@ -89,11 +91,12 @@ py -3 tools/rust_parity/check_materials.py
 py -3 tools/rust_parity/check_expressions.py
 py -3 tools/rust_parity/compare_vrm.py     # 14 份 VRM 1.0/0.x 基线语义对照
 py -3 tools/rust_parity/check_vrm_edit.py  # Tune 14/14
+py -3 tools/rust_parity/check_pmx_preview.py  # PMX 直通预览 7/7
 ```
 
 ## 已知 Rust 版与 Python 版差异（尚未补齐）
 
-- `target=pmx` 的 PMX 直通 GLB 预览（`pmx_preview.py`）未移植。
+- `target=pmx` 的直通预览目前支持直接拖入的 PMX；压缩包内成员的直通预览尚未接入（走原解压流程，返回错误）。
 - 英文界面下服务端日志暂为中文（`logtext.py` 未移植）。
 - 转换按顺序执行（忽略 jobs 并行设置），结果一致但多文件较慢。
 - 浏览器模式可用；Tauri 窗口使用系统 WebView2。
