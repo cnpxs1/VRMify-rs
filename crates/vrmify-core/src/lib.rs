@@ -7,3 +7,4 @@ pub mod humanoid;
 pub mod logging;
 pub mod mathutil;
 pub mod skeleton;
+pub mod vrm_ext;
