@@ -58,8 +58,9 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
       14/14 基准的 describe 完全一致，apply（标题/表情/强度/视线/物理/缩略图/重复套用/空 edits 还原）语义与逐字节均一致
 - [x] uemodel 输入链路（`formats/uemodelio.py` + `convert/uemodel2pmx.py`，含 ZSTD）
 - [x] PSK/PSKX、XPS/XNALara 输入链路（`pskio.rs`、`xpsio.rs`、`psk2pmx.rs`、`xps2pmx.rs`）
-- [ ] FBX / unitypackage 输入链路（并行移植中）
-- [ ] `pipeline.py`：压缩包、输出目录、并发、其它格式选项（并行移植中）
+- [x] FBX / unitypackage 输入链路（`fbx_reader`、`fbxout`、`unityasset`、`unitypackage_unpack`、`fbx2pmx`）
+- [x] `pipeline.py` / `parallel.rs` / `archive.rs`：压缩包、输出目录、并发、其它格式选项
+- [ ] `logtext.py`、`pmx_preview.py`、`longpath.py`（可选/后续）
 - [ ] `ui/server.py` → Rust API；Tauri 壳 + 现有前端
 - [ ] 对照测试全部通过后撤掉 Python
 

@@ -6,6 +6,7 @@
 pub mod autophys;
 pub mod checks;
 pub mod expressions;
+pub mod fbx2pmx;
 pub mod flat;
 pub mod humanoid;
 pub mod logging;
@@ -13,6 +14,8 @@ pub mod materials;
 pub mod mathutil;
 pub mod mesh;
 pub mod morphbake;
+pub mod parallel;
+pub mod pipeline;
 pub mod pmx2vrm;
 pub mod psk2pmx;
 pub mod skeleton;
