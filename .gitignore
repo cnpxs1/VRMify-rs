@@ -31,3 +31,10 @@ edits/
 .vscode/
 .idea/
 .claude/launch.json
+
+# Local reference models / generated baselines (do not redistribute)
+.docs/
+
+# Rust 构建产物
+/target/
+
