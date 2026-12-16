@@ -17,6 +17,7 @@ pub mod morphbake;
 pub mod parallel;
 pub mod pipeline;
 pub mod pmx2vrm;
+pub mod pmx_preview;
 pub mod psk2pmx;
 pub mod skeleton;
 pub mod springbone;

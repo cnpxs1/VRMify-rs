@@ -1175,6 +1175,25 @@ fn find_idx(g: &Inner, fid: &str) -> Option<usize> {
     g.files.iter().position(|f| f.id == fid)
 }
 
+/// 已持有 `Inner` 锁时登记文件 token 并返回 `/file/...` 地址（不能调用 `Backend::file_url`）。
+fn register_token_locked(g: &mut Inner, path: &Path) -> String {
+    let p = path.to_string_lossy().into_owned();
+    if let Some((t, _)) = g.tokens.iter().find(|(_, v)| **v == p) {
+        return format!(
+            "/file/{}/{}",
+            t,
+            util::percent_encode(&util::file_name(path))
+        );
+    }
+    let t = util::random_hex(32);
+    g.tokens.insert(t.clone(), p);
+    format!(
+        "/file/{}/{}",
+        t,
+        util::percent_encode(&util::file_name(path))
+    )
+}
+
 /// 根据内部状态生成条目（自动带上编辑状态）。
 fn entry_at(g: &Inner, idx: usize) -> Value {
     let f = &g.files[idx];
@@ -1628,8 +1647,8 @@ pub fn preview_locked(
     if g.files[idx0].kind == "vrm" {
         let path = g.files[idx0].path.clone();
         let name = g.files[idx0].name.clone();
-        let outs = b.outputs(&[path.clone()]);
-        let url = outs[0]["url"].as_str().unwrap_or("").to_string();
+        // 这里已经持有 g 锁，不能调用 b.file_url()/b.outputs()（会再次加锁）。
+        let url = register_token_locked(g, &path);
         return pv_res(
             &url,
             &name,
@@ -1643,7 +1662,42 @@ pub fn preview_locked(
     let mut opts = g.opts.clone();
     opts["target"] = json!("vrm");
     if want_pmx {
-        return json!({"error": "PMX 直通预览暂未实现（Rust 版）"});
+        // 「只转 PMX」：直接生成忠实于源文件的预览 GLB（不套 VRM 修正）。
+        // 目前支持直接拖入的 PMX；压缩包内成员的直通预览走原来的解压流程，暂未接入。
+        let f = &g.files[idx0];
+        if f.kind != "pmx" {
+            return json!({"error": "PMX 直通预览目前只支持直接拖入的 PMX 文件"});
+        }
+        let src = f.path.clone();
+        let name = f.name.clone();
+        let model = vrmify_core::vrm_edit::model_key(&src);
+        let dir = b.tmp_dir.join("pmx_previews");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return json!({"error": format!("无法创建预览目录：{e}")});
+        }
+        let glb_path = dir.join(format!("{model}.glb"));
+        let mut log = vrmify_core::logging::Logger::none();
+        match vrmify_core::pmx_preview::build_glb(
+            Some(&src),
+            &glb_path,
+            None,
+            None,
+            &mut log,
+            &vrmify_core::pmx_preview::PreviewOptions::default(),
+        ) {
+            Ok(_) => {
+                let url = register_token_locked(g, &glb_path);
+                g.files[idx0].preview = Some(url.clone());
+                return json!({
+                    "url": url,
+                    "name": name,
+                    "source": "preview",
+                    "kind": "pmx",
+                    "model": model,
+                });
+            }
+            Err(e) => return json!({"error": format!("PMX 预览失败：{e}")}),
+        }
     }
     let kind = g.files[idx0].kind.clone();
     let is_container = pipeline::CONTAINERS.contains(&kind.as_str());

@@ -98,6 +98,17 @@ enum Cli {
         #[arg(long)]
         allow_empty: bool,
     },
+    /// 生成原始 PMX 忠实预览 GLB（直通几何/骨骼/材质/顶点表情）。
+    PmxPreview {
+        pmx: std::path::PathBuf,
+        #[arg(short, long)]
+        out: std::path::PathBuf,
+        /// 使用密集 morph target（默认稀疏）
+        #[arg(long)]
+        dense_morphs: bool,
+        #[arg(long, default_value_t = 0.08)]
+        scale: f64,
+    },
 }
 
 fn main() {
@@ -301,6 +312,46 @@ fn main() {
             };
             match vrmify_core::vrm_edit::apply(&vrm, &value, out.as_deref()) {
                 Ok(n) => println!("已应用 {n} 项调整"),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cli::PmxPreview {
+            pmx,
+            out,
+            dense_morphs,
+            scale,
+        } => {
+            let mut sink = |msg: &str, tag: Option<&str>| {
+                let prefix = match tag {
+                    Some(t) => format!("[{t}] "),
+                    None => String::new(),
+                };
+                println!("{prefix}{msg}");
+            };
+            let mut log = Logger::new(&mut sink);
+            let opts = vrmify_core::pmx_preview::PreviewOptions {
+                sparse_morphs: !dense_morphs,
+                scale,
+                ..Default::default()
+            };
+            match vrmify_core::pmx_preview::build_glb(Some(&pmx), &out, None, None, &mut log, &opts)
+            {
+                Ok(st) => {
+                    println!(
+                        "完成：{}（{:.2} MB）· 节点 {} · 原始 {} · 网格 {} · 骨骼 {}（IK {}）· 表情 {}",
+                        out.display(),
+                        st.bytes as f64 / 1048576.0,
+                        st.nodes,
+                        st.primitives,
+                        st.meshes,
+                        st.bones,
+                        st.ik_bones,
+                        st.morphs
+                    );
+                }
                 Err(e) => {
                     eprintln!("error: {e}");
                     std::process::exit(1);
