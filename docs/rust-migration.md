@@ -60,9 +60,44 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 - [x] PSK/PSKX、XPS/XNALara 输入链路（`pskio.rs`、`xpsio.rs`、`psk2pmx.rs`、`xps2pmx.rs`）
 - [x] FBX / unitypackage 输入链路（`fbx_reader`、`fbxout`、`unityasset`、`unitypackage_unpack`、`fbx2pmx`）
 - [x] `pipeline.py` / `parallel.rs` / `archive.rs`：压缩包、输出目录、并发、其它格式选项
+- [x] `ui/server.py` → Rust HTTP 后端 `vrmify-server`（`/api/*`、长轮询事件、预览缓存、Tune、规则、上传）
+- [x] `ui/app.py` → Tauri 2 桌面壳 `vrmify-desktop`（Rust 启动 `vrmify-server`，WebView 加载 `ui/web` + three-vrm）
 - [ ] `logtext.py`、`pmx_preview.py`、`longpath.py`（可选/后续）
-- [ ] `ui/server.py` → Rust API；Tauri 壳 + 现有前端
-- [ ] 对照测试全部通过后撤掉 Python
+- [ ] 逐步撤掉 Python（Python 版目前仍保留为 oracle / 参考实现）
+
+## 运行 Rust 版
+
+```powershell
+cargo run -p vrmify-desktop                      # Tauri 桌面窗口（系统 WebView2）
+cargo run -p vrmify-server -- --port 8765        # 浏览器模式：打开 http://127.0.0.1:8765
+cargo run -p vrmify-cli -- convert model.pmx -o model.vrm [--spec 0x]
+cargo run -p vrmify-cli -- describe model.vrm    # Tune 面板信息
+cargo run -p vrmify-cli -- apply model.vrm edits.json --out tuned.vrm
+```
+
+`cargo test --workspace`：**237 passed，0 failed**（2 个既有 doctest ignored）。
+
+对照脚本（.docs 参考模型在本地，不入库）：
+
+```powershell
+py -3 tools/rust_parity/check_pmx.py       # PMX 读写逐字节
+py -3 tools/rust_parity/check_rules.py     # 规则 202/202
+py -3 tools/rust_parity/check_skeleton.py  # humanoid / T-pose
+py -3 tools/rust_parity/check_mesh.py
+py -3 tools/rust_parity/check_autophys_checks.py
+py -3 tools/rust_parity/check_materials.py
+py -3 tools/rust_parity/check_expressions.py
+py -3 tools/rust_parity/compare_vrm.py     # 14 份 VRM 1.0/0.x 基线语义对照
+py -3 tools/rust_parity/check_vrm_edit.py  # Tune 14/14
+```
+
+## 已知 Rust 版与 Python 版差异（尚未补齐）
+
+- `target=pmx` 的 PMX 直通 GLB 预览（`pmx_preview.py`）未移植。
+- 英文界面下服务端日志暂为中文（`logtext.py` 未移植）。
+- 转换按顺序执行（忽略 jobs 并行设置），结果一致但多文件较慢。
+- 浏览器模式可用；Tauri 窗口使用系统 WebView2。
+- 未构建安装包（bundle）。
 
 已知有意差异：Rust 的 `human_b` 用 `BTreeMap`，VRM 0.x 扩展里的
 `humanoid.humanBones` 与 `blendShapeGroups` 数组顺序与 Python 不同（按名字解释，
