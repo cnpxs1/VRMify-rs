@@ -888,3 +888,444 @@ pub fn detect_winding(
     }
     (disagree > agree, agree, disagree)
 }
+
+// ---------------------------------------------------------------- 写出 -- //
+
+/// 按数量挑索引字节宽度（与 Python 的 `_isize` 一致）。
+fn isize_width(count: usize, signed: bool) -> u8 {
+    if signed {
+        if count <= 127 {
+            1
+        } else if count <= 32767 {
+            2
+        } else {
+            4
+        }
+    } else if count <= 255 {
+        1
+    } else if count <= 65535 {
+        2
+    } else {
+        4
+    }
+}
+
+struct Writer {
+    buf: Vec<u8>,
+}
+
+impl Writer {
+    fn new() -> Self {
+        Writer { buf: Vec::new() }
+    }
+    #[inline]
+    fn i32(&mut self, v: i32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    #[inline]
+    fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+    #[inline]
+    fn u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    #[inline]
+    fn f32(&mut self, v: f32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn text(&mut self, s: &str, enc: u8) {
+        if enc == 0 {
+            let units: Vec<u16> = s.encode_utf16().collect();
+            self.i32((units.len() * 2) as i32);
+            for u in units {
+                self.buf.extend_from_slice(&u.to_le_bytes());
+            }
+        } else {
+            let b = s.as_bytes();
+            self.i32(b.len() as i32);
+            self.buf.extend_from_slice(b);
+        }
+    }
+    #[inline]
+    fn idx(&mut self, v: i32, size: u8, signed: bool) {
+        match (size, signed) {
+            (1, true) => self.u8(v as i8 as u8),
+            (1, false) => self.u8(v as u8),
+            (2, true) => self.buf.extend_from_slice(&(v as i16).to_le_bytes()),
+            (2, false) => self.buf.extend_from_slice(&(v as u16).to_le_bytes()),
+            _ => self.buf.extend_from_slice(&v.to_le_bytes()),
+        }
+    }
+    fn vec3(&mut self, v: &[f32; 3]) {
+        for x in v {
+            self.f32(*x);
+        }
+    }
+}
+
+/// 把模型写成 PMX 字节（UTF-16LE 或 UTF-8，编码取 `model.enc`）。
+///
+/// 索引宽度按 Python 版的规则重新计算后再写。注意：冲击表情（kind 10）
+/// 按 PMX 规范写出 local 字节；Python 写出侧漏了该字节（与其读取侧不一致），
+/// 这里属于有意修正。
+pub fn write_pmx_bytes(m: &Model) -> Vec<u8> {
+    let verts = &m.vertices;
+    let faces = &m.faces;
+    let mats = &m.materials;
+    let bones = &m.bones;
+    let morphs = &m.morphs;
+
+    let nv = verts.len();
+    let vi = isize_width(nv + 1, false);
+    let ti = isize_width(m.textures.len() + 1, true);
+    let mi = isize_width(mats.len() + 1, true);
+    let bi = isize_width(bones.len() + 1, true);
+    let moi = isize_width(morphs.len() + 1, true);
+    let ri = isize_width(m.rigid_bodies.len().max(1) + 1, true);
+
+    let enc = m.enc;
+    let add_uv = m.add_uv;
+    let mut w = Writer::new();
+    w.buf.extend_from_slice(b"PMX ");
+    w.f32(m.version);
+    w.u8(8);
+    for b in [enc, add_uv, vi, ti, mi, bi, moi, ri] {
+        w.u8(b);
+    }
+    w.text(&m.name, enc);
+    w.text(&m.name_en, enc);
+    w.text(&m.comment, enc);
+    w.text(&m.comment_en, enc);
+
+    // ---- 顶点
+    w.i32(nv as i32);
+    for v in verts {
+        w.vec3(&v.pos);
+        w.vec3(&v.normal);
+        w.f32(v.uv[0]);
+        w.f32(v.uv[1]);
+        if add_uv > 0 {
+            for k in 0..add_uv as usize {
+                let a = v.add_uv.get(k).copied().unwrap_or([0.0; 4]);
+                for x in a {
+                    w.f32(x);
+                }
+            }
+        }
+        let bs = &v.wbones;
+        let ws = &v.wweights;
+        let b0 = if !bs.is_empty() && bs[0] >= 0 {
+            bs[0]
+        } else {
+            0
+        };
+        let b1 = if bs.len() > 1 && bs[1] >= 0 { bs[1] } else { 0 };
+        let b2 = if bs.len() > 2 && bs[2] >= 0 { bs[2] } else { 0 };
+        let b3 = if bs.len() > 3 && bs[3] >= 0 { bs[3] } else { 0 };
+        let g = |i: usize| ws.get(i).copied().unwrap_or(0.0);
+        match v.wtype {
+            0 => {
+                w.u8(0);
+                w.idx(b0, bi, true);
+                w.f32(v.edge);
+            }
+            1 => {
+                w.u8(1);
+                w.idx(b0, bi, true);
+                w.idx(b1, bi, true);
+                w.f32(g(0));
+                w.f32(v.edge);
+            }
+            2 | 4 => {
+                w.u8(v.wtype);
+                for b in [b0, b1, b2, b3] {
+                    w.idx(b, bi, true);
+                }
+                for i in 0..4 {
+                    w.f32(g(i));
+                }
+                w.f32(v.edge);
+            }
+            3 => {
+                w.u8(3);
+                w.idx(b0, bi, true);
+                w.idx(b1, bi, true);
+                w.f32(g(0));
+                let sd = v.sdef.unwrap_or([[0.0; 3]; 3]);
+                for part in sd {
+                    for x in part {
+                        w.f32(x);
+                    }
+                }
+                w.f32(v.edge);
+            }
+            other => {
+                w.u8(other);
+                w.idx(b0, bi, true);
+                w.f32(v.edge);
+            }
+        }
+    }
+
+    // ---- 面
+    w.i32(faces.len() as i32);
+    for &f in faces {
+        match vi {
+            1 => w.u8(f as u8),
+            2 => w.u16(f as u16),
+            _ => w.buf.extend_from_slice(&f.to_le_bytes()),
+        }
+    }
+
+    // ---- 贴图
+    w.i32(m.textures.len() as i32);
+    for t in &m.textures {
+        w.text(t, enc);
+    }
+
+    // ---- 材质
+    w.i32(mats.len() as i32);
+    for mm in mats {
+        w.text(&mm.name, enc);
+        w.text(&mm.name_en, enc);
+        for x in mm.diffuse {
+            w.f32(x);
+        }
+        for x in mm.specular {
+            w.f32(x);
+        }
+        w.f32(mm.shininess);
+        for x in mm.ambient {
+            w.f32(x);
+        }
+        w.u8(mm.flag);
+        for x in mm.edge_color {
+            w.f32(x);
+        }
+        w.f32(mm.edge_size);
+        w.idx(mm.tex, ti, true);
+        w.idx(mm.sph, ti, true);
+        w.u8(mm.sph_mode);
+        w.u8(mm.toon_flag);
+        if mm.toon_flag == 0 {
+            w.idx(mm.toon, ti, true);
+        } else {
+            w.u8(mm.toon as u8);
+        }
+        w.text(&mm.memo, enc);
+        w.i32(mm.faces);
+    }
+
+    // ---- 骨骼
+    w.i32(bones.len() as i32);
+    for b in bones {
+        w.text(&b.name, enc);
+        w.text(&b.name_en, enc);
+        w.vec3(&b.pos);
+        w.idx(b.parent, bi, true);
+        w.i32(b.layer);
+        let flag = b.flag;
+        w.u16(flag);
+        if flag & 0x0001 != 0 {
+            match b.tail {
+                Tail::Bone(i) => w.idx(i, bi, true),
+                Tail::Offset(_) => w.idx(0, bi, true),
+            }
+        } else {
+            match b.tail {
+                Tail::Offset(v) => w.vec3(&v),
+                Tail::Bone(_) => w.vec3(&[0.0, 0.0, 0.0]),
+            }
+        }
+        if flag & 0x0100 != 0 || flag & 0x0200 != 0 {
+            let (gp, gr) = if flag & 0x0100 != 0 {
+                b.inherit_rot.unwrap_or((0, 0.0))
+            } else {
+                b.inherit_mov.unwrap_or((0, 0.0))
+            };
+            w.idx(gp, bi, true);
+            w.f32(gr);
+        }
+        if flag & 0x0400 != 0 {
+            w.vec3(&b.fixed_axis.unwrap_or([0.0; 3]));
+        }
+        if flag & 0x0800 != 0 {
+            let (x, z) = b.local_axis.unwrap_or(([0.0; 3], [0.0; 3]));
+            w.vec3(&x);
+            w.vec3(&z);
+        }
+        if flag & 0x2000 != 0 {
+            w.i32(b.external.unwrap_or(0));
+        }
+        if flag & 0x0020 != 0 {
+            if let Some(ik) = &b.ik {
+                w.idx(ik.target, bi, true);
+                w.i32(ik.iterations);
+                w.f32(ik.limit_angle);
+                w.i32(ik.links.len() as i32);
+                for lk in &ik.links {
+                    w.idx(lk.bone, bi, true);
+                    match (lk.min, lk.max) {
+                        (Some(mn), Some(mx)) => {
+                            w.u8(1);
+                            w.vec3(&mn);
+                            w.vec3(&mx);
+                        }
+                        _ => w.u8(0),
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 表情
+    w.i32(morphs.len() as i32);
+    for mo in morphs {
+        w.text(&mo.name, enc);
+        w.text(&mo.name_en, enc);
+        w.u8(mo.panel);
+        w.u8(mo.kind);
+        w.i32(mo.offsets.len() as i32);
+        match mo.kind {
+            1 => {
+                for o in &mo.offsets {
+                    if let MorphOffset::Vertex { index, value } = o {
+                        w.idx(*index as i32, vi, false);
+                        w.vec3(value);
+                    }
+                }
+            }
+            3 | 4 | 5 | 6 | 7 => {
+                for o in &mo.offsets {
+                    if let MorphOffset::Uv { index, value } = o {
+                        w.idx(*index as i32, vi, false);
+                        for x in *value {
+                            w.f32(x);
+                        }
+                    }
+                }
+            }
+            2 => {
+                for o in &mo.offsets {
+                    if let MorphOffset::Bone {
+                        index,
+                        translation,
+                        rotation,
+                    } = o
+                    {
+                        w.idx(*index, bi, true);
+                        w.vec3(translation);
+                        for x in *rotation {
+                            w.f32(x);
+                        }
+                    }
+                }
+            }
+            8 => {
+                for o in &mo.offsets {
+                    if let MorphOffset::Material { index, op, values } = o {
+                        w.idx(*index, mi, true);
+                        w.u8(*op);
+                        for x in values {
+                            w.f32(*x);
+                        }
+                    }
+                }
+            }
+            0 | 9 => {
+                for o in &mo.offsets {
+                    match o {
+                        MorphOffset::Group { index, value }
+                        | MorphOffset::Flip { index, value } => {
+                            w.idx(*index, moi, true);
+                            w.f32(*value);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            10 => {
+                for o in &mo.offsets {
+                    if let MorphOffset::Impulse {
+                        index,
+                        local,
+                        velocity,
+                        torque,
+                    } = o
+                    {
+                        w.idx(*index, ri, true);
+                        w.u8(*local);
+                        w.vec3(velocity);
+                        w.vec3(torque);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- 表示枠
+    w.i32(m.frames.len() as i32);
+    for fr in &m.frames {
+        w.text(&fr.name, enc);
+        w.text(&fr.name_en, enc);
+        w.u8(fr.special);
+        w.i32(fr.items.len() as i32);
+        for &(t, i) in &fr.items {
+            w.u8(t);
+            w.idx(i, if t == 0 { bi } else { moi }, true);
+        }
+    }
+
+    // ---- 刚体
+    w.i32(m.rigid_bodies.len() as i32);
+    for rb in &m.rigid_bodies {
+        w.text(&rb.name, enc);
+        w.text(&rb.name_en, enc);
+        w.idx(rb.bone, bi, true);
+        w.u8(rb.group);
+        w.u16(rb.mask);
+        w.u8(rb.shape);
+        w.vec3(&rb.size);
+        w.vec3(&rb.pos);
+        w.vec3(&rb.rot);
+        w.f32(rb.mass);
+        w.f32(rb.move_damp);
+        w.f32(rb.rot_damp);
+        w.f32(rb.repulsion);
+        w.f32(rb.friction);
+        w.u8(rb.mode);
+    }
+
+    // ---- 关节
+    w.i32(m.joints.len() as i32);
+    for j in &m.joints {
+        w.text(&j.name, enc);
+        w.text(&j.name_en, enc);
+        w.u8(j.r#type);
+        w.idx(j.rb_a, ri, true);
+        w.idx(j.rb_b, ri, true);
+        w.vec3(&j.pos);
+        w.vec3(&j.rot);
+        w.vec3(&j.move_min);
+        w.vec3(&j.move_max);
+        w.vec3(&j.rot_min);
+        w.vec3(&j.rot_max);
+        w.vec3(&j.spring_move);
+        w.vec3(&j.spring_rot);
+    }
+
+    // PMX 2.1 必须写 SoftBody 计数；本转换器不支持 SoftBody，恒写 0。
+    if m.version > 2.05 {
+        w.i32(0);
+    }
+    w.buf
+}
+
+/// 把模型写成 PMX 文件，返回写入的字节数。
+pub fn write_pmx(m: &Model, path: &std::path::Path) -> Result<usize> {
+    let b = write_pmx_bytes(m);
+    std::fs::write(path, &b)?;
+    Ok(b.len())
+}

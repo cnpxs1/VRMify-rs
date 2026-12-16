@@ -209,6 +209,7 @@ def compare(a, b, path="$"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", default=str(ROOT / "target" / "debug" / ("vrmify.exe" if os.name == "nt" else "vrmify")))
+    ap.add_argument("--no-write", action="store_true", help="只比较读取结果，跳过写出字节对照")
     ap.add_argument("pmx", nargs="*")
     ns = ap.parse_args()
     files = [Path(p) for p in ns.pmx]
@@ -237,7 +238,23 @@ def main():
             print("FAIL %s: %s" % (p.name, err))
             failed += 1
         else:
-            print("OK   %s (%d vertices)" % (p.name, len(py["vertices"])))
+            if ns.no_write:
+                print("OK   %s (%d vertices)" % (p.name, len(py["vertices"])))
+                continue
+            # 写出对照：Rust read→write 的字节，应与 Python 对同一文件 read→write 的字节完全一致。
+            rust_pmx = outdir / (p.stem + ".rust.pmx")
+            proc = subprocess.run([ns.binary, "rewrite", str(p), "-o", str(rust_pmx)], capture_output=True, text=True)
+            if proc.returncode != 0:
+                print("FAIL(rust write) %s: %s" % (p.name, proc.stderr.strip()))
+                failed += 1
+                continue
+            py_pmx = outdir / (p.stem + ".py.pmx")
+            pmxio.write_pmx(pmxio.read_pmx(str(rust_pmx)), str(py_pmx))
+            if rust_pmx.read_bytes() != py_pmx.read_bytes():
+                print("FAIL(write bytes differ) %s" % p.name)
+                failed += 1
+                continue
+            print("OK   %s (%d vertices, 写出字节一致)" % (p.name, len(py["vertices"])))
     print("== %d/%d ok" % (len(files) - failed, len(files)))
     return 1 if failed else 0
 

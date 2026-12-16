@@ -11,6 +11,12 @@ enum Cli {
         #[arg(short, long)]
         out: Option<std::path::PathBuf>,
     },
+    /// 读入 PMX 再原样写出（检查写出器的对照调试用）。
+    Rewrite {
+        pmx: std::path::PathBuf,
+        #[arg(short, long)]
+        out: std::path::PathBuf,
+    },
 }
 
 fn main() {
@@ -49,6 +55,19 @@ fn main() {
                     std::io::stdout().write_all(&bytes).expect("write stdout");
                 }
             }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        },
+        Cli::Rewrite { pmx, out } => match vrmify_formats::pmxio::read_pmx(&pmx) {
+            Ok(m) => match vrmify_formats::pmxio::write_pmx(&m, &out) {
+                Ok(n) => println!("wrote {n} bytes -> {}", out.display()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            },
             Err(e) => {
                 eprintln!("error: {e}");
                 std::process::exit(1);
