@@ -380,12 +380,17 @@ pub fn alpha_grid(data: &[u8]) -> Option<AlphaGrid> {
         return None;
     }
     let (w, h, rows) = vrmio::decode_rgba(data, usize::MAX)?;
+    alpha_grid_rows(w, h, &rows)
+}
+
+/// 从已解码的 RGBA 行构造 alpha 网格；`load` 已拿到像素时直接复用，避免再解码一次。
+fn alpha_grid_rows(w: u32, h: u32, rows: &[Vec<[u8; 4]>]) -> Option<AlphaGrid> {
     if w == 0 || h == 0 {
         return None;
     }
     let mut alpha = Vec::with_capacity((w as usize) * (h as usize));
     let mut has_transparent = false;
-    for row in &rows {
+    for row in rows {
         for p in row {
             if p[3] != 255 {
                 has_transparent = true;
@@ -1636,22 +1641,55 @@ impl<'a> MaterialBuilder<'a> {
         let mut slim: Option<(Vec<u8>, String)> = None;
         let mut t_alpha = 0.0f64;
         let mut t_grid = 0.0f64;
+        // 透明 PNG 只解码一次：alpha 统计与 alpha 网格复用同一份 RGBA。
+        let mut decoded_rgba: Option<(u32, u32, Vec<Vec<[u8; 4]>>)> = None;
         if need_alpha {
             let ta = std::time::Instant::now();
-            alpha = vrmio::png_alpha_stats(&data);
+            // PNG IHDR 的颜色类型在偏移 25：4=灰度+alpha，6=RGBA（必定有 alpha 通道）。
+            // 其它颜色类型（RGB、无 alpha 的调色板等）仍走原函数，保持与 Python 一致。
+            let color_type = data.get(25).copied().unwrap_or(0);
+            if matches!(color_type, 4 | 6) {
+                if let Some((w, h, rows)) = vrmio::decode_rgba(&data, usize::MAX) {
+                    let mut n = 0u64;
+                    let mut trans = 0u64;
+                    let mut mid = 0u64;
+                    for row in &rows {
+                        for px in row {
+                            n += 1;
+                            let a = px[3];
+                            if a < 250 {
+                                trans += 1;
+                                if a > 10 && a < 245 {
+                                    mid += 1;
+                                }
+                            }
+                        }
+                    }
+                    alpha = Some((n, trans, mid));
+                    decoded_rgba = Some((w, h, rows));
+                } else {
+                    alpha = vrmio::png_alpha_stats(&data);
+                }
+            } else {
+                alpha = vrmio::png_alpha_stats(&data);
+            }
             t_alpha = ta.elapsed().as_secs_f64() * 1000.0;
             need_alpha = false;
         }
         let _ = need_alpha;
         if transparent(alpha) {
             let tg = std::time::Instant::now();
-            grid = alpha_grid(&data);
+            grid = match &decoded_rgba {
+                Some((w, h, rows)) => alpha_grid_rows(*w, *h, rows),
+                None => alpha_grid(&data),
+            };
             t_grid = tg.elapsed().as_secs_f64() * 1000.0;
         } else if known_trans {
             let tg = std::time::Instant::now();
             grid = alpha_grid(&data);
             t_grid = tg.elapsed().as_secs_f64() * 1000.0;
         }
+        drop(decoded_rgba);
         if need_opt {
             if let Some(o) = self.tex_opt.as_ref() {
                 slim = Some(o.process(&data, &mime));
@@ -1723,9 +1761,10 @@ impl<'a> MaterialBuilder<'a> {
 
     /// 材质要用的贴图（含自定义 toon）先一起读好，结果留给 `resolve_tex` / `toon_params`。
     ///
-    /// Python 版用线程池并行，这里顺序实现（`threads` 保留但不影响结果）；预读过的贴图
-    /// 在 `resolve_tex` 时按实际使用顺序记账、写进 GLB，顺序与延迟读取一致。
-    pub fn prefetch(&mut self, _threads: usize) {
+    /// Python 版用线程池并行；这里按 `threads` 把贴图分块交给 `std::thread::scope` 并行读取
+    /// （`load` 不修改 self，可以安全共享）。预读结果写回 `self.pre`，贴图写进 GLB 的顺序
+    /// 仍由后面 `resolve_tex` 的调用顺序决定，与延迟读取一致。
+    pub fn prefetch(&mut self, threads: usize) {
         let mut want: Vec<i32> = Vec::new();
         let mut want_toon: Vec<i32> = Vec::new();
         for (mi_, mat) in self.model.materials.iter().enumerate() {
@@ -1742,9 +1781,35 @@ impl<'a> MaterialBuilder<'a> {
                 want_toon.push(mat.toon);
             }
         }
-        for idx in want {
-            let got = self.load(idx);
-            self.pre.insert(idx, got);
+        let nthreads = threads.max(1).min(want.len().max(1));
+        if nthreads <= 1 || want.len() < 2 {
+            for idx in want {
+                let got = self.load(idx);
+                self.pre.insert(idx, got);
+            }
+        } else {
+            let this: &Self = self;
+            // 动态取任务（共享下标），避免静态分块时最大贴图和一堆小图落进同一块而失衡。
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let results: std::sync::Mutex<Vec<(i32, Option<LoadedTexture>)>> =
+                std::sync::Mutex::new(Vec::with_capacity(want.len()));
+            std::thread::scope(|scope| {
+                for _ in 0..nthreads {
+                    scope.spawn(|| loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= want.len() {
+                            break;
+                        }
+                        let idx = want[i];
+                        let got = this.load(idx);
+                        results.lock().unwrap().push((idx, got));
+                    });
+                }
+            });
+            let results = results.into_inner().unwrap();
+            for (idx, got) in results {
+                self.pre.insert(idx, got);
+            }
         }
         for idx in want_toon {
             let got = self.load_toon(idx);

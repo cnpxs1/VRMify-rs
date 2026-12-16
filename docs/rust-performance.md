@@ -6,6 +6,8 @@
 
 端到端 CLI 对照（3 次中位数）：Python 1.60 s，Rust release 1.33 s，单模型约 1.2×。
 
+> **优化已实施**：见文末「优化结果」。上面是优化前的阶段分析与发现。
+
 ## 每阶段耗时（单次代表运行，单位 ms）
 
 Python 在进程内 `convert(..., log=None)` 插桩；Rust 设 `VRMIFY_PROFILE=1` 后输出
@@ -103,3 +105,32 @@ cargo run --release -p vrmify-core --example tex_bench -- <图片...>
 
 `.docs/stage_profile.py`（Python 插桩）与 `.docs/profile_textures_py.py` 是本次测量用的
 临时脚本（.docs git 忽略）；Rust 阶段计时与微基准代码已经入库。
+
+## 优化结果
+
+已实现两项（都在 `crates/vrmify-core/src/materials.rs`）：
+
+1. **`prefetch` 真正并行**：用 `std::thread::scope` + 共享原子下标动态取任务
+   （避免静态分块时最大贴图和一堆小图落在同一块）。`threads` 参数现在生效。
+2. **透明 PNG 只解码一次**：对 PNG color type 4/6 用 `vrmio::decode_rgba` 解出 RGBA
+   后直接算 alpha 统计，`alpha_grid_rows` 复用同一份像素；不再让 `alpha_grid` 再解一次。
+   其它颜色类型仍走原 `png_alpha_stats` 路径。
+
+优化后实测（同一台机器，期间系统有负载波动，看量级）：
+
+- `星穹铁道—昔涟5.pmx` 阶段计时：**prefetch 787 ms → 244 ms**（3.2×）；
+  阶段合计 **1137 ms → 682 ms**。直接测 Rust CLI（无 psutil 轮询、5 次中位）：
+  昔涟5 **0.503 s**、少女 0.384 s、镰 0.070 s。
+- `perf_bench.py` 全量重跑：Rust 14 次转换合计 **9.22 s → 5.99 s**；
+  与同一轮 Python 合计 15.78 s 相比 **约 2.6×**（VRM1 2.35×、VRM0 2.94×；
+  之前是约 1.6×）。该脚本测到的 Python 自身也有 ±15% 波动。
+- **内存代价**：并行解码 + 持有 RGBA 让 Rust 峰值 RSS 上升。基准脚本里 Rust 中位
+  RSS 约 **122 MB → 203 MB**，昔涟5 的峰值约 **189 MB → 315 MB**（Python 约 230–240 MB）。
+  原因：4 个线程同时各自持有一张 4096×2048 的 RGBA 像素缓冲（`decode_rgba` 还会先建
+  flat 再转 `Vec<Vec<[u8;4]>>`，有额外临时分配）。
+- 正确性：优化后 7 个参考 PMX × 2 规格 VRM 输出仍 **14/14 语义一致**；
+  `cargo test --workspace` 全部通过。
+
+后续若要把内存降回去：给 `vrmio` 增加直接返回 flat RGBA 的解码函数，`materials::
+load` 用 flat 数据算 alpha 统计与网格，省掉 `Vec<Vec<[u8;4]>>` 的额外分配；
+或按贴图像素大小限制并行度 / 在大图时把 `threads` 降到 2。
