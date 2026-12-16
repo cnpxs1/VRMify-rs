@@ -110,7 +110,12 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
     for (i, (v, p)) in actual.vertices.iter().zip(pv.iter()).enumerate() {
         let ctx = format!("vertices[{i}]");
         close_slice(&f32s(&v.pos), &p["pos"], 1e-5, &format!("{ctx}.pos"));
-        close_slice(&f32s(&v.normal), &p["normal"], 1e-5, &format!("{ctx}.normal"));
+        close_slice(
+            &f32s(&v.normal),
+            &p["normal"],
+            1e-5,
+            &format!("{ctx}.normal"),
+        );
         close_slice(&f32s(&v.uv), &p["uv"], 1e-5, &format!("{ctx}.uv"));
         assert_eq!(v.wtype as u64, p["wtype"].as_u64().unwrap(), "{ctx}.wtype");
         let wb: Vec<i32> = p["wbones"]
@@ -126,7 +131,12 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
             .iter()
             .map(|x| x.as_f64().unwrap())
             .collect();
-        close_slice(&f32s(&v.wweights), &Value::from(ww.clone()), 1e-5, &format!("{ctx}.wweights"));
+        close_slice(
+            &f32s(&v.wweights),
+            &Value::from(ww.clone()),
+            1e-5,
+            &format!("{ctx}.wweights"),
+        );
         assert_eq!(v.edge, 0.0, "{ctx}.edge");
         assert!(v.add_uv.is_empty(), "{ctx}.add_uv");
         assert!(v.sdef.is_none(), "{ctx}.sdef");
@@ -155,17 +165,55 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
         let ctx = format!("materials[{i}]");
         assert_eq!(m.name, p["name"].as_str().unwrap(), "{ctx}.name");
         assert_eq!(m.name_en, p["name_en"].as_str().unwrap(), "{ctx}.name_en");
-        close_slice(&f32s4(&m.diffuse), &p["diffuse"], 1e-6, &format!("{ctx}.diffuse"));
-        close_slice(&f32s(&m.specular), &p["specular"], 1e-6, &format!("{ctx}.specular"));
-        close(m.shininess as f64, &p["shininess"], 1e-6, &format!("{ctx}.shininess"));
-        close_slice(&f32s(&m.ambient), &p["ambient"], 1e-6, &format!("{ctx}.ambient"));
+        close_slice(
+            &f32s4(&m.diffuse),
+            &p["diffuse"],
+            1e-6,
+            &format!("{ctx}.diffuse"),
+        );
+        close_slice(
+            &f32s(&m.specular),
+            &p["specular"],
+            1e-6,
+            &format!("{ctx}.specular"),
+        );
+        close(
+            m.shininess as f64,
+            &p["shininess"],
+            1e-6,
+            &format!("{ctx}.shininess"),
+        );
+        close_slice(
+            &f32s(&m.ambient),
+            &p["ambient"],
+            1e-6,
+            &format!("{ctx}.ambient"),
+        );
         assert_eq!(m.flag as u64, p["flag"].as_u64().unwrap(), "{ctx}.flag");
-        close_slice(&f32s4(&m.edge_color), &p["edge_color"], 1e-6, &format!("{ctx}.edge_color"));
-        close(m.edge_size as f64, &p["edge_size"], 1e-6, &format!("{ctx}.edge_size"));
+        close_slice(
+            &f32s4(&m.edge_color),
+            &p["edge_color"],
+            1e-6,
+            &format!("{ctx}.edge_color"),
+        );
+        close(
+            m.edge_size as f64,
+            &p["edge_size"],
+            1e-6,
+            &format!("{ctx}.edge_size"),
+        );
         assert_eq!(m.tex as i64, p["tex"].as_i64().unwrap(), "{ctx}.tex");
         assert_eq!(m.sph as i64, p["sph"].as_i64().unwrap(), "{ctx}.sph");
-        assert_eq!(m.sph_mode as u64, p["sph_mode"].as_u64().unwrap(), "{ctx}.sph_mode");
-        assert_eq!(m.toon_flag as u64, p["toon_flag"].as_u64().unwrap(), "{ctx}.toon_flag");
+        assert_eq!(
+            m.sph_mode as u64,
+            p["sph_mode"].as_u64().unwrap(),
+            "{ctx}.sph_mode"
+        );
+        assert_eq!(
+            m.toon_flag as u64,
+            p["toon_flag"].as_u64().unwrap(),
+            "{ctx}.toon_flag"
+        );
         assert_eq!(m.toon as i64, p["toon"].as_i64().unwrap(), "{ctx}.toon");
         assert_eq!(m.memo, p["memo"].as_str().unwrap(), "{ctx}.memo");
         assert_eq!(m.faces as i64, p["faces"].as_i64().unwrap(), "{ctx}.faces");
@@ -178,10 +226,18 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
         assert_eq!(b.name, p["name"].as_str().unwrap(), "{ctx}.name");
         assert_eq!(b.name_en, p["name_en"].as_str().unwrap(), "{ctx}.name_en");
         close_slice(&f32s(&b.pos), &p["pos"], 1e-5, &format!("{ctx}.pos"));
-        assert_eq!(b.parent as i64, p["parent"].as_i64().unwrap(), "{ctx}.parent");
+        assert_eq!(
+            b.parent as i64,
+            p["parent"].as_i64().unwrap(),
+            "{ctx}.parent"
+        );
         assert_eq!(b.layer as i64, p["layer"].as_i64().unwrap(), "{ctx}.layer");
         assert_eq!(b.flag as u64, p["flag"].as_u64().unwrap(), "{ctx}.flag");
-        assert_eq!(b.tail_kind as u64, p["tail_kind"].as_u64().unwrap(), "{ctx}.tail_kind");
+        assert_eq!(
+            b.tail_kind as u64,
+            p["tail_kind"].as_u64().unwrap(),
+            "{ctx}.tail_kind"
+        );
         if b.tail_kind == 1 {
             let Tail::Bone(t) = b.tail else {
                 panic!("{ctx}.tail: 期望骨骼索引尾巴");
@@ -193,8 +249,14 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
             };
             close_slice(&f32s(&o), &p["tail"], 1e-6, &format!("{ctx}.tail"));
         }
-        assert!(b.inherit_rot.is_none() && b.inherit_mov.is_none(), "{ctx}.inherit");
-        assert!(b.fixed_axis.is_none() && b.local_axis.is_none(), "{ctx}.axis");
+        assert!(
+            b.inherit_rot.is_none() && b.inherit_mov.is_none(),
+            "{ctx}.inherit"
+        );
+        assert!(
+            b.fixed_axis.is_none() && b.local_axis.is_none(),
+            "{ctx}.axis"
+        );
         assert!(b.external.is_none() && b.ik.is_none(), "{ctx}.ik");
     }
 
@@ -215,11 +277,7 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
                     assert_eq!(*index as u64, q[0].as_u64().unwrap(), "{c}.index");
                     close_slice(&f32s(value), &q[1], 1e-5, &format!("{c}.value"));
                 }
-                MorphOffset::Material {
-                    index,
-                    op,
-                    values,
-                } => {
+                MorphOffset::Material { index, op, values } => {
                     assert_eq!(*index as i64, q[0].as_i64().unwrap(), "{c}.index");
                     assert_eq!(*op as u64, q[1].as_u64().unwrap(), "{c}.op");
                     close_slice(&f32s(values), &q[2], 1e-5, &format!("{c}.values"));
@@ -234,7 +292,11 @@ fn compare_model(actual: &vrmify_formats::model::Model, py: &Value) {
     for (i, (f, p)) in actual.frames.iter().zip(pfr.iter()).enumerate() {
         let ctx = format!("frames[{i}]");
         assert_eq!(f.name, p["name"].as_str().unwrap(), "{ctx}.name");
-        assert_eq!(f.special as u64, p["special"].as_u64().unwrap(), "{ctx}.special");
+        assert_eq!(
+            f.special as u64,
+            p["special"].as_u64().unwrap(),
+            "{ctx}.special"
+        );
         let items: Vec<(u64, i64)> = p["items"]
             .as_array()
             .unwrap()
@@ -314,21 +376,36 @@ fn oracle_synth_matches_python_build_model() {
     let mut log = Logger::none();
     let (model, meta) = build_model(&scene, &opts, &mut log, None).unwrap();
     compare_model(&model, &data["model"]);
-    assert_eq!(meta.stats.verts, data["stats"]["verts"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.tris, data["stats"]["tris"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.bones, data["stats"]["bones"].as_u64().unwrap() as usize);
+    assert_eq!(
+        meta.stats.verts,
+        data["stats"]["verts"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        meta.stats.tris,
+        data["stats"]["tris"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        meta.stats.bones,
+        data["stats"]["bones"].as_u64().unwrap() as usize
+    );
     assert_eq!(
         meta.stats.materials,
         data["stats"]["materials"].as_u64().unwrap() as usize
     );
     assert_eq!(meta.stats.bytes, 0);
-    assert_eq!(meta.stats.morphs, data["stats"]["morphs"].as_u64().unwrap() as usize);
+    assert_eq!(
+        meta.stats.morphs,
+        data["stats"]["morphs"].as_u64().unwrap() as usize
+    );
     close(meta.stats.scale, &data["stats"]["scale"], 1e-12, "scale");
     assert_eq!(
         meta.stats.vi_size as u64,
         data["stats"]["vi_size"].as_u64().unwrap()
     );
-    assert_eq!(meta.stats.face_turn, data["stats"]["face_turn"].as_bool().unwrap());
+    assert_eq!(
+        meta.stats.face_turn,
+        data["stats"]["face_turn"].as_bool().unwrap()
+    );
     assert_eq!(
         meta.stats.facing_reason,
         data["stats"]["facing_reason"].as_str().unwrap()
@@ -349,7 +426,11 @@ fn oracle_synth_matches_python_build_model() {
     for (k, v) in py_tex_files {
         let i: i32 = k.parse().unwrap();
         assert_eq!(
-            meta.tex_files.get(&i).unwrap().to_string_lossy().replace('\\', "/"),
+            meta.tex_files
+                .get(&i)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/"),
             v.as_str().unwrap().replace('\\', "/")
         );
     }
@@ -373,13 +454,31 @@ fn oracle_synth_matches_python_build_model() {
 
     // 统计
     let pa = &data["stats"]["alpha"];
-    assert_eq!(meta.stats.alpha.copied, pa["copied"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.alpha.weighed, pa["weighed"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.alpha.stripped, pa["stripped"].as_u64().unwrap() as usize);
+    assert_eq!(
+        meta.stats.alpha.copied,
+        pa["copied"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        meta.stats.alpha.weighed,
+        pa["weighed"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        meta.stats.alpha.stripped,
+        pa["stripped"].as_u64().unwrap() as usize
+    );
     assert_eq!(meta.stats.alpha.kept, pa["kept"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.alpha.opaque, pa["opaque"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.alpha.failed, pa["failed"].as_u64().unwrap() as usize);
-    assert_eq!(meta.stats.alpha.missing, pa["missing"].as_u64().unwrap() as usize);
+    assert_eq!(
+        meta.stats.alpha.opaque,
+        pa["opaque"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        meta.stats.alpha.failed,
+        pa["failed"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        meta.stats.alpha.missing,
+        pa["missing"].as_u64().unwrap() as usize
+    );
     let py_decisions: Vec<(String, String, String)> = pa["decisions"]
         .as_array()
         .unwrap()
@@ -526,7 +625,12 @@ fn build_bug7_fixture(dir: &Path) -> PathBuf {
             }
         }
         let mut out = String::new();
-        writeln!(out, "\tGeometry: {}, \"Geometry::g{}\", \"Mesh\" {{", gid, gid).unwrap();
+        writeln!(
+            out,
+            "\tGeometry: {}, \"Geometry::g{}\", \"Mesh\" {{",
+            gid, gid
+        )
+        .unwrap();
         writeln!(
             out,
             "\t\tVertices: *{} {{ a: {} }}",
@@ -544,13 +648,7 @@ fn build_bug7_fixture(dir: &Path) -> PathBuf {
         out.push_str("\t\tLayerElementUV: 0 {\n");
         out.push_str("\t\t\tMappingInformationType: \"ByControlPoint\"\n");
         out.push_str("\t\t\tReferenceInformationType: \"Direct\"\n");
-        writeln!(
-            out,
-            "\t\t\tUV: *{} {{ a: {} }}",
-            uvs.len(),
-            uvs.join(",")
-        )
-        .unwrap();
+        writeln!(out, "\t\t\tUV: *{} {{ a: {} }}", uvs.len(), uvs.join(",")).unwrap();
         out.push_str("\t\t}\n");
         out.push_str("\t\tLayerElementMaterial: 0 {\n");
         out.push_str("\t\t\tMappingInformationType: \"AllSame\"\n");
@@ -592,12 +690,7 @@ fn build_bug7_fixture(dir: &Path) -> PathBuf {
     let idx25: Vec<String> = (0..25).map(|i| i.to_string()).collect();
     let w25: Vec<String> = (0..25).map(|_| "1".to_string()).collect();
     for (sid, cid, gid) in [(601i64, 602i64, 301i64), (603, 604, 302)] {
-        writeln!(
-            objs,
-            "\tDeformer: {}, \"Skin\", \"Skin\" {{\n\t}}",
-            sid
-        )
-        .unwrap();
+        writeln!(objs, "\tDeformer: {}, \"Skin\", \"Skin\" {{\n\t}}", sid).unwrap();
         writeln!(
             objs,
             "\tDeformer: {}, \"Head\", \"Cluster\" {{\n\t\tIndexes: *25 {{\n\t\t\ta: {}\n\t\t}}\n\t\tWeights: *25 {{\n\t\t\ta: {}\n\t\t}}\n\t}}",
@@ -606,19 +699,12 @@ fn build_bug7_fixture(dir: &Path) -> PathBuf {
             w25.join(",")
         )
         .unwrap();
-        writeln!(
-            conns,
-            "\tC: \"OO\",{},{}", sid, gid
-        )
-        .unwrap();
+        writeln!(conns, "\tC: \"OO\",{},{}", sid, gid).unwrap();
         writeln!(conns, "\tC: \"OO\",{},{}", cid, sid).unwrap();
         writeln!(conns, "\tC: \"OO\",104,{}", cid).unwrap();
     }
     // ---- 同名 BlendShape（301 与 303 各一个 EYE_DEF_C）
-    for (bsid, chid, shid, gid) in [
-        (701i64, 702i64, 703i64, 301i64),
-        (704, 705, 706, 303),
-    ] {
+    for (bsid, chid, shid, gid) in [(701i64, 702i64, 703i64, 301i64), (704, 705, 706, 303)] {
         writeln!(
             objs,
             "\tDeformer: {}, \"BlendShape\", \"BlendShape\" {{\n\t}}",
@@ -699,7 +785,10 @@ fn ascii_unskinned_merge_psd_and_alt_mesh_match_python_oracle() {
         .position(|b| b.name == "Head")
         .expect("Head 骨骼");
     assert!(
-        model.vertices.iter().all(|v| v.wbones[0] as usize == head_idx),
+        model
+            .vertices
+            .iter()
+            .all(|v| v.wbones[0] as usize == head_idx),
         "所有顶点（含未蒙皮网格）都应绑到最近的 Head 祖先骨"
     );
     let v_morphs: Vec<_> = model.morphs.iter().filter(|m| m.kind == 1).collect();

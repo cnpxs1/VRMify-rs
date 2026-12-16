@@ -359,10 +359,8 @@ pub fn m_mul(a: &Mat4, b: &Mat4) -> Mat4 {
     for i in 0..4 {
         let ai = i * 4;
         for j in 0..4 {
-            o[ai + j] = a[ai] * b[j]
-                + a[ai + 1] * b[4 + j]
-                + a[ai + 2] * b[8 + j]
-                + a[ai + 3] * b[12 + j];
+            o[ai + j] =
+                a[ai] * b[j] + a[ai + 1] * b[4 + j] + a[ai + 2] * b[8 + j] + a[ai + 3] * b[12 + j];
         }
     }
     o
@@ -767,10 +765,7 @@ impl Scene {
             if c.props.len() < 3 {
                 continue;
             }
-            let (Some(child), Some(parent)) = (
-                c.props[1].as_i64(),
-                c.props[2].as_i64(),
-            ) else {
+            let (Some(child), Some(parent)) = (c.props[1].as_i64(), c.props[2].as_i64()) else {
                 continue;
             };
             if let Some(v) = parents.get_mut(&child) {
@@ -890,10 +885,7 @@ impl Scene {
         for nid in &ids {
             if let Some(plist) = self.parents.get(nid) {
                 for pid in plist {
-                    let is_free = models
-                        .get(nid)
-                        .map(|m| m.parent.is_none())
-                        .unwrap_or(false);
+                    let is_free = models.get(nid).map(|m| m.parent.is_none()).unwrap_or(false);
                     if models.contains_key(pid) && is_free {
                         assignments.push((*nid, *pid));
                         break;
@@ -911,12 +903,7 @@ impl Scene {
         }
         let roots: Vec<i64> = ids
             .iter()
-            .filter(|id| {
-                models
-                    .get(id)
-                    .map(|m| m.parent.is_none())
-                    .unwrap_or(false)
-            })
+            .filter(|id| models.get(id).map(|m| m.parent.is_none()).unwrap_or(false))
             .cloned()
             .collect();
         for rid in roots {
@@ -1049,24 +1036,14 @@ impl Scene {
                     }
                 }
             }
-            let cleaned: Option<String> = rel.map(|r| {
-                r.split('\0')
-                    .next()
-                    .unwrap_or("")
-                    .replace('\\', "/")
-            });
+            let cleaned: Option<String> =
+                rel.map(|r| r.split('\0').next().unwrap_or("").replace('\\', "/"));
             let name_raw = match &cleaned {
                 Some(r) if !r.is_empty() => basename_slash(r).to_string(),
                 _ => clean_name(node_str_prop(c, 1)),
             };
             let name = clean_name(&name_raw);
-            textures.insert(
-                tid,
-                TextureInfo {
-                    name,
-                    rel: cleaned,
-                },
-            );
+            textures.insert(tid, TextureInfo { name, rel: cleaned });
         }
         self.textures = textures;
     }
@@ -1220,7 +1197,10 @@ fn mapping_strings(node: &FbxNode) -> (String, String) {
             .unwrap_or("")
             .to_string()
     };
-    (get("MappingInformationType"), get("ReferenceInformationType"))
+    (
+        get("MappingInformationType"),
+        get("ReferenceInformationType"),
+    )
 }
 
 /// 每个多边形角点的 UV（按 PolygonVertexIndex 位置索引）。
@@ -1253,11 +1233,7 @@ pub fn sample_uv(node: Option<&FbxNode>, pvi: Option<&[i64]>) -> Option<Vec<[f64
             );
         }
     }
-    Some(
-        (0..n)
-            .map(|i| table2(&table, cp_index(pvi, i)))
-            .collect(),
-    )
+    Some((0..n).map(|i| table2(&table, cp_index(pvi, i))).collect())
 }
 
 /// 每个多边形角点的法线（按 PolygonVertexIndex 位置索引）。
@@ -1290,11 +1266,7 @@ pub fn sample_normals(node: Option<&FbxNode>, pvi: Option<&[i64]>) -> Option<Vec
             );
         }
     }
-    Some(
-        (0..n)
-            .map(|i| table3(&table, cp_index(pvi, i)))
-            .collect(),
-    )
+    Some((0..n).map(|i| table3(&table, cp_index(pvi, i))).collect())
 }
 
 /// FBX 多边形列表 → 三角形列表；每项是 ((控制点, 角点位置) ×3)。
@@ -1484,12 +1456,7 @@ pub fn alpha_stats_whole(w: u32, h: u32, alpha: &[u8]) -> Option<(f64, f64)> {
 }
 
 /// 按材质实际用到的 UV 角点定点采样 → (全透占比, 实心占比, 采样数)。
-pub fn alpha_stats_uv(
-    w: u32,
-    h: u32,
-    alpha: &[u8],
-    uvs: &[[f64; 2]],
-) -> Option<(f64, f64, usize)> {
+pub fn alpha_stats_uv(w: u32, h: u32, alpha: &[u8], uvs: &[[f64; 2]]) -> Option<(f64, f64, usize)> {
     if uvs.is_empty() {
         return None;
     }
@@ -1794,11 +1761,8 @@ pub fn copy_textures(
                                 png,
                             ));
                         }
-                        let (verdict, detail) = decide_alpha(
-                            src,
-                            alpha_uvs.get(bn).map(|v| v.as_slice()),
-                            Some(info),
-                        );
+                        let (verdict, detail) =
+                            decide_alpha(src, alpha_uvs.get(bn).map(|v| v.as_slice()), Some(info));
                         Some((true, Some(verdict), Some(detail), png))
                     })
                     .collect()
@@ -1912,10 +1876,7 @@ pub fn copy_textures(
                 );
                 if stats.failed > 0 {
                     log.log(
-                        format!(
-                            "贴图：{} 张去除透明通道失败，已使用原图",
-                            stats.failed
-                        ),
+                        format!("贴图：{} 张去除透明通道失败，已使用原图", stats.failed),
                         None,
                     );
                 }
@@ -1996,8 +1957,7 @@ pub fn alternate_groups(records: &[MeshRecord]) -> Vec<(usize, Vec<usize>)> {
                 ext = ext.max(a.hi[k] - a.lo[k]);
             }
             let ok = (0..3).all(|k| {
-                (a.lo[k] - b.lo[k]).abs() <= 0.05 * ext
-                    && (a.hi[k] - b.hi[k]).abs() <= 0.05 * ext
+                (a.lo[k] - b.lo[k]).abs() <= 0.05 * ext && (a.hi[k] - b.hi[k]).abs() <= 0.05 * ext
             });
             if ok {
                 grp.push(j);
@@ -2026,8 +1986,23 @@ pub fn alternate_groups(records: &[MeshRecord]) -> Vec<(usize, Vec<usize>)> {
 }
 
 const NOT_DIFFUSE: [&str; 17] = [
-    "normal", "_nrm", "_nor", "_norm", "bump", "_spec", "specular", "_rough", "_metal", "_ao",
-    "occlusion", "emiss", "_env", "env2", "matcap", "_mask", "_ramp",
+    "normal",
+    "_nrm",
+    "_nor",
+    "_norm",
+    "bump",
+    "_spec",
+    "specular",
+    "_rough",
+    "_metal",
+    "_ao",
+    "occlusion",
+    "emiss",
+    "_env",
+    "env2",
+    "matcap",
+    "_mask",
+    "_ramp",
 ];
 
 const DIFFUSE_SLOTS: [&str; 6] = [
@@ -2108,10 +2083,7 @@ pub fn looks_like_toe(name: &str) -> bool {
     {
         return false;
     }
-    low.contains("toe")
-        || name.contains("つま先")
-        || name.contains("爪先")
-        || low.contains("ball")
+    low.contains("toe") || name.contains("つま先") || name.contains("爪先") || low.contains("ball")
 }
 
 /// 「一定长在正面」的网格名特征：脸 / 眼 / 瞳 / 眉 / 睫 / 嘴 / 鼻。
@@ -2361,9 +2333,7 @@ fn unity_tex(
     if cache.is_none() {
         *cache = Some(unityasset::material_textures(dir));
     }
-    cache
-        .as_ref()
-        .and_then(|m| m.get(mat_name).cloned())
+    cache.as_ref().and_then(|m| m.get(mat_name).cloned())
 }
 
 // ------------------------------------------------------------------ 主体 --
@@ -2447,11 +2417,8 @@ pub fn build_model(
     if bones.is_empty() {
         bones.push(Model::new(0, "Root".to_string(), "LimbNode".to_string()));
     }
-    let bone_index: HashMap<i64, usize> = bones
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.id, i))
-        .collect();
+    let bone_index: HashMap<i64, usize> =
+        bones.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
 
     // ---- 朝向
     let (turn, facing_reason) = if opts.auto_facing {
@@ -2516,9 +2483,7 @@ pub fn build_model(
             .get("PolygonVertexIndex")
             .and_then(|n| n.props.first())
             .and_then(|p| p.to_i64_vec())
-            .ok_or_else(|| {
-                Fbx2PmxError::Format(format!("几何体 {gid} 缺少 PolygonVertexIndex"))
-            })?;
+            .ok_or_else(|| Fbx2PmxError::Format(format!("几何体 {gid} 缺少 PolygonVertexIndex")))?;
         let nverts = verts.len() / 3;
         let tris = triangulate(&pvi);
         let mats = mesh_materials(g, &model, scene);
@@ -2565,11 +2530,7 @@ pub fn build_model(
                 for i in 0..md.nverts {
                     let y = m_point(
                         w,
-                        [
-                            md.verts[i * 3],
-                            md.verts[i * 3 + 1],
-                            md.verts[i * 3 + 2],
-                        ],
+                        [md.verts[i * 3], md.verts[i * 3 + 1], md.verts[i * 3 + 2]],
                     )[1];
                     if first {
                         ymax = y;
@@ -2672,9 +2633,7 @@ pub fn build_model(
         let mut key_map: HashMap<DedupKey, usize> = HashMap::new();
         let mut mesh_tris: Vec<(usize, [usize; 3])> = Vec::new();
         for (ti, tri) in md.tris.iter().enumerate() {
-            let mat_idx = poly_mat
-                .and_then(|pm| pm.get(ti).copied())
-                .unwrap_or(0);
+            let mat_idx = poly_mat.and_then(|pm| pm.get(ti).copied()).unwrap_or(0);
             let mut out: [usize; 3] = [0; 3];
             for (ci, &(cp, corner)) in tri.iter().enumerate() {
                 let nval: Option<[f64; 3]> = nrm.and_then(|n| n.get(corner).copied());
@@ -2686,19 +2645,8 @@ pub fn build_model(
                 if uv_list.len() < 20000 {
                     uv_list.push([uval[0], 1.0 - uval[1]]);
                 }
-                let nkey = nval.map(|n| {
-                    (
-                        quantize(n[0], 4),
-                        quantize(n[1], 4),
-                        quantize(n[2], 4),
-                    )
-                });
-                let key: DedupKey = (
-                    cp,
-                    quantize(uval[0], 5),
-                    quantize(uval[1], 5),
-                    nkey,
-                );
+                let nkey = nval.map(|n| (quantize(n[0], 4), quantize(n[1], 4), quantize(n[2], 4)));
+                let key: DedupKey = (cp, quantize(uval[0], 5), quantize(uval[1], 5), nkey);
                 let j = if let Some(&j) = key_map.get(&key) {
                     j
                 } else {
@@ -2718,13 +2666,9 @@ pub fn build_model(
                     } else {
                         [0.0, 1.0, 0.0]
                     };
-                    let mut wl: Vec<(i64, f64)> = acc
-                        .and_then(|a| a.get(&cp))
-                        .cloned()
-                        .unwrap_or_default();
-                    wl.sort_by(|a, b| {
-                        b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal)
-                    });
+                    let mut wl: Vec<(i64, f64)> =
+                        acc.and_then(|a| a.get(&cp)).cloned().unwrap_or_default();
+                    wl.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
                     wl.truncate(4);
                     if wl.is_empty() {
                         let b = rigid_bone.unwrap_or_else(|| bones[0].id);
@@ -2838,14 +2782,8 @@ pub fn build_model(
         .collect();
     let positions: Vec<[f64; 3]> = pmx_verts.iter().map(|pv| pv.pos).collect();
     let normals: Vec<[f64; 3]> = pmx_verts.iter().map(|pv| pv.normal).collect();
-    let (flipped, _agree, _disagree) = pmxio::detect_winding(
-        &positions,
-        &normals,
-        &pmx_faces,
-        8000,
-        [1.0, 1.0, 1.0],
-        1.0,
-    );
+    let (flipped, _agree, _disagree) =
+        pmxio::detect_winding(&positions, &normals, &pmx_faces, 8000, [1.0, 1.0, 1.0], 1.0);
     if flipped {
         let mut t = 0usize;
         while t + 2 < pmx_faces.len() {
@@ -2969,12 +2907,7 @@ pub fn build_model(
     let tex_files: BTreeMap<i32, PathBuf> = tex_list
         .iter()
         .enumerate()
-        .filter_map(|(i, bn)| {
-            tex_stats
-                .tex_files
-                .get(bn)
-                .map(|p| (i as i32, p.clone()))
-        })
+        .filter_map(|(i, bn)| tex_stats.tex_files.get(bn).map(|p| (i as i32, p.clone())))
         .collect();
     let opaque_tex: BTreeSet<i32> = tex_list
         .iter()
@@ -3000,10 +2933,7 @@ pub fn build_model(
             m_ident()
         };
         let bw = m_mul(&m.world, &gm);
-        bpos.insert(
-            m.id,
-            xf(m_translation(&bw), turn, opts.flip_z, scale),
-        );
+        bpos.insert(m.id, xf(m_translation(&bw), turn, opts.flip_z, scale));
     }
 
     // ---- 居中 / 落地
@@ -3021,11 +2951,7 @@ pub fn build_model(
             minz = minz.min(p[2]);
             maxz = maxz.max(p[2]);
         }
-        let off = [
-            -(minx + maxx) / 2.0,
-            -miny,
-            -(minz + maxz) / 2.0,
-        ];
+        let off = [-(minx + maxx) / 2.0, -miny, -(minz + maxz) / 2.0];
         for pv in &mut pmx_verts {
             pv.pos[0] += off[0];
             pv.pos[1] += off[1];
@@ -3038,10 +2964,7 @@ pub fn build_model(
         }
         if opts.verbose {
             log.log(
-                format!(
-                    "居中：偏移 ({:.2}, {:.2}, {:.2})",
-                    off[0], off[1], off[2]
-                ),
+                format!("居中：偏移 ({:.2}, {:.2}, {:.2})", off[0], off[1], off[2]),
                 None,
             );
         }
@@ -3291,12 +3214,16 @@ pub fn build_model(
             };
             if let Some(&idx) = merged.get(&nm) {
                 if let Some(existing) = morph_list.get_mut(idx) {
-                    existing.offsets.extend(offsets.into_iter().map(|(index, value)| {
-                        MorphOffset::Vertex {
-                            index,
-                            value: [value[0] as f32, value[1] as f32, value[2] as f32],
-                        }
-                    }));
+                    existing
+                        .offsets
+                        .extend(
+                            offsets
+                                .into_iter()
+                                .map(|(index, value)| MorphOffset::Vertex {
+                                    index,
+                                    value: [value[0] as f32, value[1] as f32, value[2] as f32],
+                                }),
+                        );
                 }
                 continue;
             }
@@ -3347,8 +3274,7 @@ pub fn build_model(
         show[3] = 1.0;
         let mut hide = [1.0f32; 28];
         hide[3] = 0.0;
-        let mut used_names: HashSet<String> =
-            morph_list.iter().map(|mo| mo.name.clone()).collect();
+        let mut used_names: HashSet<String> = morph_list.iter().map(|mo| mo.name.clone()).collect();
         for (pi, alts) in &alt_groups {
             for &ai in alts {
                 let a = &mesh_records[ai];
@@ -3445,9 +3371,8 @@ pub fn convert(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    fs::create_dir_all(&odir).map_err(|e| {
-        Fbx2PmxError::Format(format!("无法创建输出目录 {}：{}", odir.display(), e))
-    })?;
+    fs::create_dir_all(&odir)
+        .map_err(|e| Fbx2PmxError::Format(format!("无法创建输出目录 {}：{}", odir.display(), e)))?;
     let mut o = opts.clone();
     let mut name_for_build = o.name.clone().unwrap_or_default();
     if name_for_build.is_empty() {
@@ -3486,10 +3411,7 @@ mod tests {
         let m_z = m_trs([0.0; 3], [0.0, 0.0, r[2]], [1.0; 3], 0);
         let want_xyz = m_mul(&m_z, &m_mul(&m_y, &m_x));
         let want_zxy = m_mul(&m_y, &m_mul(&m_x, &m_z));
-        for (got, want) in [
-            (m_rot(r, 0), want_xyz),
-            (m_rot(r, 4), want_zxy),
-        ] {
+        for (got, want) in [(m_rot(r, 0), want_xyz), (m_rot(r, 4), want_zxy)] {
             for (a, b) in got.iter().zip(want.iter()) {
                 assert!((a - b).abs() < 1e-9, "{a} vs {b}");
             }
@@ -3519,10 +3441,7 @@ mod tests {
         let got: HashMap<String, Vec<String>> = groups
             .iter()
             .map(|(p, alts)| {
-                let mut names: Vec<String> = alts
-                    .iter()
-                    .map(|&a| recs[a].name.clone())
-                    .collect();
+                let mut names: Vec<String> = alts.iter().map(|&a| recs[a].name.clone()).collect();
                 names.sort();
                 (recs[*p].name.clone(), names)
             })
@@ -3543,7 +3462,10 @@ mod tests {
         assert_eq!(alpha_mode_of(None, None), AlphaMode::Auto);
         assert_eq!(alpha_mode_of(None, Some(true)), AlphaMode::Auto);
         assert_eq!(alpha_mode_of(None, Some(false)), AlphaMode::Keep);
-        assert_eq!(alpha_mode_of(Some(AlphaMode::Strip), Some(false)), AlphaMode::Strip);
+        assert_eq!(
+            alpha_mode_of(Some(AlphaMode::Strip), Some(false)),
+            AlphaMode::Strip
+        );
         assert_eq!(AlphaMode::parse("KEEP"), Some(AlphaMode::Keep));
     }
 
