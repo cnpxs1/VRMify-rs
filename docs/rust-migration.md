@@ -79,6 +79,23 @@ cargo run -p vrmify-cli -- apply model.vrm edits.json --out tuned.vrm
 
 `cargo test --workspace`：**237 passed，0 failed**（2 个既有 doctest ignored）。
 
+### 最终回归（2026-12-17）
+
+- `check_pmx.py`：7/7（读取逐字段 + 写出逐字节）
+- `check_rules.py`：202/202
+- `check_skeleton.py`：7/7（humanoid / T-pose）
+- `check_mesh.py`：7/7
+- `check_autophys_checks.py`：7/7（含合成无刚体模型 synthesize）
+- `check_materials.py`：7/7
+- `check_expressions.py`：7 个模型、373 个表情、0 不一致
+- `check_pmx_preview.py`：7/7（PMX 直通预览 GLB）
+- `compare_vrm.py`：7 个 PMX × VRM 1.0/0.x = 14/14 语义一致
+- `check_vrm_edit.py`：Tune 14/14（describe、apply、重复套用、空 edits 还原）
+
+Rust 运行时与 Python 已解耦：`crates/` 中没有任何运行时代码调用 Python；
+实测在把 `PATH` 限制为 `C:\Windows\System32;C:\Windows`（找不到 `py`/`python`）时
+`vrmify.exe convert ...` 仍成功写出 VRM。Python 目录目前仅作为 oracle / 对照脚本的参考实现保留。
+
 对照脚本（.docs 参考模型在本地，不入库）：
 
 ```powershell
