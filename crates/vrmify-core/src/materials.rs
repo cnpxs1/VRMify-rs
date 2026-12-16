@@ -1588,8 +1588,11 @@ impl<'a> MaterialBuilder<'a> {
     /// PMX 贴图序号 → `(原图数据, mime, 透明统计, 瘦身后的 (数据, mime), 缩小的 alpha)`；
     /// 读不了为 `None`。不改动 `self` 的状态，因此可以在多线程里并发调用。
     fn load(&self, idx: i32) -> Option<LoadedTexture> {
+        let prof = std::env::var_os("VRMIFY_PROFILE").is_some();
+        let t_all = std::time::Instant::now();
         let c = self.find(idx)?;
         let (data_opt, mime_opt) = vrmio::load_texture(&c);
+        let t_read = t_all.elapsed().as_secs_f64() * 1000.0;
         let data = match data_opt {
             Some(d) if !d.is_empty() => d,
             _ => return None,
@@ -1631,15 +1634,23 @@ impl<'a> MaterialBuilder<'a> {
         let known_trans = has_known && transparent(alpha);
         let mut grid: Option<AlphaGrid> = None;
         let mut slim: Option<(Vec<u8>, String)> = None;
+        let mut t_alpha = 0.0f64;
+        let mut t_grid = 0.0f64;
         if need_alpha {
+            let ta = std::time::Instant::now();
             alpha = vrmio::png_alpha_stats(&data);
+            t_alpha = ta.elapsed().as_secs_f64() * 1000.0;
             need_alpha = false;
         }
         let _ = need_alpha;
         if transparent(alpha) {
+            let tg = std::time::Instant::now();
             grid = alpha_grid(&data);
+            t_grid = tg.elapsed().as_secs_f64() * 1000.0;
         } else if known_trans {
+            let tg = std::time::Instant::now();
             grid = alpha_grid(&data);
+            t_grid = tg.elapsed().as_secs_f64() * 1000.0;
         }
         if need_opt {
             if let Some(o) = self.tex_opt.as_ref() {
@@ -1647,6 +1658,19 @@ impl<'a> MaterialBuilder<'a> {
             }
         }
         let slim = slim.unwrap_or_else(|| (data.clone(), mime.clone()));
+        if prof {
+            eprintln!(
+                "PROFILE_TEX\t{}\t{}\tread={:.1}\talpha={:.1}\tgrid={:.1}\ttotal={:.1}",
+                idx,
+                c.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                t_read,
+                t_alpha,
+                t_grid,
+                t_all.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         Some(LoadedTexture {
             data,
             mime,
@@ -1658,6 +1682,8 @@ impl<'a> MaterialBuilder<'a> {
 
     /// PMX 自定义 toon 贴图序号 → `_toon_shading` 结果（无副作用，可并发预取）。
     fn load_toon(&self, idx: i32) -> Option<ToonShading> {
+        let prof = std::env::var_os("VRMIFY_PROFILE").is_some();
+        let t0 = std::time::Instant::now();
         let path = self.find(idx)?;
         let bytes = std::fs::read(&path).ok()?;
         let info = toon_column_info(&bytes, TOON_MAX_PIXELS)?;
@@ -1681,6 +1707,16 @@ impl<'a> MaterialBuilder<'a> {
                 .any(|rgb| rgb.iter().cloned().fold(f64::NEG_INFINITY, f64::max) > 0.1)
         {
             return None;
+        }
+        if prof {
+            eprintln!(
+                "PROFILE_TEX\ttoon\t{}\t{}\ttotal={:.1}",
+                idx,
+                path.file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
         }
         Some(r)
     }

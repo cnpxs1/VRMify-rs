@@ -188,6 +188,22 @@ pub fn convert_with_inputs(
         tex_files,
         opaque_tex,
     } = inputs;
+    // 设环境变量 VRMIFY_PROFILE=1 时在 stderr 打出各阶段的毫秒耗时（开发/PROFILE 用）。
+    let profile = std::env::var_os("VRMIFY_PROFILE").is_some();
+    let mut mark_t = std::time::Instant::now();
+    macro_rules! mark {
+        ($name:expr) => {
+            if profile {
+                let _now = std::time::Instant::now();
+                eprintln!(
+                    "PROFILE\t{}\t{:.3}",
+                    $name,
+                    _now.duration_since(mark_t).as_secs_f64() * 1000.0
+                );
+                mark_t = _now;
+            }
+        };
+    }
 
     if let Some(parent) = vrm_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -199,6 +215,7 @@ pub fn convert_with_inputs(
         Some(m) => m,
         None => pmxio::read_pmx(pmx_path)?,
     };
+    mark!("read_pmx");
 
     // ---- 规则：与 Python 相同，解析时可用到模型特征（when）与文件名
     let path_str = pmx_path.to_str().map(|s| s.to_string());
@@ -298,6 +315,7 @@ pub fn convert_with_inputs(
     }
 
     // ---- 骨骼预处理
+    mark!("rules+fix_facing+setup");
     let raw_weights = match raw_weights {
         Some(w) => w,
         None => mesh::vertex_weights(&model.vertices, model.bones.len(), &BTreeMap::new(), None),
@@ -332,6 +350,7 @@ pub fn convert_with_inputs(
             Some("warn"),
         );
     }
+    mark!("weights_skeleton");
     let tp = skeleton::apply_tpose(
         &model.vertices,
         &model.bones,
@@ -381,6 +400,7 @@ pub fn convert_with_inputs(
         None,
     );
 
+    mark!("apply_tpose+winding");
     // ---- 骨骼 → glTF 节点
     let mut tree = skeleton::NodeTree::new(&model.bones, &bs, &tp.bpos, xf);
     let roots: Vec<String> = if is1 {
@@ -404,6 +424,7 @@ pub fn convert_with_inputs(
         &roots,
     );
     tree.lower_hips(&human, log);
+    mark!("node_tree+humanoid");
 
     // ---- 自动物理、按比例付与骨拆权重、检查
     if opts.spring && opts.auto_spring && autophys::needed(&model) {
@@ -416,6 +437,7 @@ pub fn convert_with_inputs(
             Some(&rs),
         );
     }
+    mark!("autophys");
     vweights = skeleton::split_partial(&model.bones, &bs, &vweights, &model.rigid_bodies, log);
     checks::report(
         &model.bones,
@@ -427,6 +449,7 @@ pub fn convert_with_inputs(
         scale,
         log,
     );
+    mark!("split_partial+checks");
 
     let spring_transform = springbone::SpringTransform { scale, mx, mz };
     let mut spring_ext: Option<Value> = None;
@@ -468,6 +491,7 @@ pub fn convert_with_inputs(
             log,
         );
     }
+    mark!("springbone");
     human = prune_nodes(
         &mut tree,
         &model.bones,
@@ -485,6 +509,7 @@ pub fn convert_with_inputs(
     if spring_ext.is_some() && !is1 {
         springbone_v0::order_children(&mut nodes, spring_ext.as_ref().unwrap());
     }
+    mark!("prune+nodes");
 
     // ---- 视线转角
     let eyes = [
@@ -511,6 +536,7 @@ pub fn convert_with_inputs(
     } else if let Some(note) = &note {
         log.log(format!("视线：{note}"), Some("warn"));
     }
+    mark!("eye_look_range");
 
     // ---- 表情材料准备
     let mut gb = GlbBuilder::new();
@@ -549,6 +575,7 @@ pub fn convert_with_inputs(
             flat_panels.truncate(m);
         }
     }
+    mark!("gaze+flatten_morphs");
 
     // ---- 材质构建（持有 gb 的可变借用，用完 drop 后才能直接再用 gb）
     let base_dir = std::path::absolute(pmx_path)
@@ -575,7 +602,9 @@ pub fn convert_with_inputs(
             tex_opt: Some(&mut tex_opt),
         },
     );
+    mark!("material_builder_new");
     mats.prefetch(opts.threads);
+    mark!("tex_prefetch");
     let joint_bones: Vec<usize> = (0..model.bones.len())
         .filter(|&i| tree.bone_node(i).is_some())
         .collect();
@@ -597,13 +626,16 @@ pub fn convert_with_inputs(
         Some(&dead),
         Some(&joint_slot),
     );
+    mark!("build_primitives");
     mats.finalize();
     log.log(format!("网格：按材质分为 {} 个部分", prims.len()), None);
     mats.log_summary(log);
     if prims.is_empty() {
         return Err(ConvertError::Message("此 PMX 没有可用的面数据".to_string()));
     }
+    mark!("finalize+summary");
     mesh::write_accessors(mats.gb, &mut prims, true);
+    mark!("write_accessors");
 
     // ---- 表情 → morph target + VRM expression
     let hidden: HashSet<String> = gaze_split.values().map(|v| v.1.clone()).collect();
@@ -624,6 +656,7 @@ pub fn convert_with_inputs(
             rules: Some(&rs),
         },
     );
+    mark!("build_expressions");
     gaze_binds(&mut expr, &gaze_split, look.as_ref(), is1);
     let target_names: Vec<String> = expr
         .get("target_names")
@@ -651,6 +684,7 @@ pub fn convert_with_inputs(
         opts.sparse_morphs,
         !is1,
     );
+    mark!("build_meshes");
     if gltf_meshes.len() > 1 {
         let parts: Vec<String> = gltf_meshes
             .iter()
@@ -724,6 +758,7 @@ pub fn convert_with_inputs(
     if joints.is_empty() {
         joints = vec![0];
     }
+    mark!("ibm+nodes");
 
     // ---- 表情绑定里的全局 morph 序号 → 各网格内序号
     mesh::remap_binds(&mut expr, &where_, &mesh_nodes, is1);
@@ -803,6 +838,7 @@ pub fn convert_with_inputs(
         extensions.insert("VRM".to_string(), vrm);
         (Value::Array(vec![json!("VRM")]), Value::Object(extensions))
     };
+    mark!("vrm_extension");
 
     // ---- 组装 glTF
     let has_images = !gb.images.is_empty();
@@ -825,8 +861,10 @@ pub fn convert_with_inputs(
     }
     gltf["extensionsUsed"] = extension.0;
     gltf["extensions"] = extension.1;
+    mark!("gltf_assemble");
 
     let size = vrmio::write_glb(&gltf, &gb, vrm_path)?;
+    mark!("write_glb");
     let n_expr = if is1 {
         expr.get("preset")
             .and_then(Value::as_object)
@@ -858,6 +896,8 @@ pub fn convert_with_inputs(
         Some("ok"),
     );
     let vertices: usize = prims.iter().map(|p| p.vcount).sum();
+    mark!("finalize_stats");
+    let _ = mark_t;
     Ok(ConvertStats {
         nodes: nodes_len(&gltf),
         primitives: prims.len(),

@@ -1,0 +1,105 @@
+# Rust 版性能分析（第一轮：阶段分解与贴图处理）
+
+测试模型：`星穹铁道—昔涟5.pmx`（参考模型里最重：55,830 顶点、64 个 primitive、
+16 张贴图 + 2 张自定义 toon，含 4096×2048 RGBA PNG）。本机 Windows，Python 3.15.3
++ Pillow 13.0.0，Rust 1.100.1 release。
+
+端到端 CLI 对照（3 次中位数）：Python 1.60 s，Rust release 1.33 s，单模型约 1.2×。
+
+## 每阶段耗时（单次代表运行，单位 ms）
+
+Python 在进程内 `convert(..., log=None)` 插桩；Rust 设 `VRMIFY_PROFILE=1` 后输出
+`PROFILE<TAB>阶段<TAB>毫秒`。墙钟有 ±15% 左右噪声，看占比即可。
+
+| 阶段 | Python | Rust | 备注 |
+|---|---:|---:|---|
+| 读 PMX / 规则 / 朝向 / 缩放 | ~81 | ~44 | Rust 拆成 read_pmx 30 + setup 14 |
+| 权重与骨架预处理 | ~176 | 62 | Python 含 mesh.vertex_weights 77、mirror 51 等 |
+| T-pose + 绕序 | ~54 | 6 | Rust 快约 8× |
+| NodeTree / humanoid / autophys | ~0 | ~0.2 | 可忽略 |
+| split_partial + checks.report | ~21 | 20 | 持平 |
+| SpringBone | ~61 | 8 | Rust 快约 8× |
+| prune / 节点 / 视线范围 | ~10 | 6 | |
+| 展开表情 + gaze + add_extras | ~59 | 17.5 | |
+| MaterialBuilder::new | 很小 | 0.1 | |
+| **贴图预读 prefetch** | **246（墙钟）** | **787** | **Python 用 4 线程；Rust 目前顺序** |
+| **build_primitives** | **372** | **134** | Python 含 make→used_alpha 170；Rust 约快 2.8× |
+| finalize / 写 accessor | ~9 | 4 | |
+| build_expressions | 94 | 22 | |
+| group/build meshes | <1 | 0.7 | |
+| 组装 glTF + VRM 扩展 + 写 GLB | ~24 | ~23 | write_glb 24 vs 16 |
+| 其余收尾 | ~74 | ~0.1 | |
+| **合计（墙钟）** | **~1281 ms** | **~1137 ms** | Rust 阶段和；CLI 中位分别为 1600 / 1330 ms |
+
+结论：除贴图预读外，Rust 各阶段基本都更快（T-pose、SpringBone、build_primitives、
+build_expressions 明显）。**Rust 当前慢在贴图预读，占其总时间约 69%；Python 只有 19%。**
+`MaterialBuilder::prefetch(threads)` 的 Rust 实现把 `_threads` 忽略了（顺序执行），
+而 Python 版用 `ThreadPoolExecutor(min(threads, total))`、默认 threads=4。
+
+## 贴图预读内部
+
+Python `_load` 每张图只 `Image.open` 一次（4 线程），单次样本里各调用墙钟合计约
+796 ms（线程时间，非总墙钟），实际 `prefetch` 墙钟 246 ms。
+Rust `prefetch` 顺序执行，按贴图的 `load()` 总耗时合计约 787 ms，与 Python 的
+“线程时间总和”几乎相等——**不是 Rust 单次解码更慢，而是没有并行**。
+
+Rust 顺序 `load()` 里最重的几张（ms，来自 `PROFILE_TEX`）：
+
+| 贴图 | 读取+格式转换 | png_alpha_stats | alpha_grid | 总计 |
+|---|---:|---:|---:|---:|
+| 衣2.png (4096×2048 RGBA) | 2.2 | 92.4 | 120.9 | 217.6 |
+| 衣3.png (4096×2048 RGBA) | 0.5 | 45.0 | 84.9 | 130.8 |
+| 衣5.png (4096×2048 RGBA) | 0.6 | 44.7 | 84.5 | 130.2 |
+| 纱.png (2048×2048 RGBA) | 2.0 | 42.3 | 63.4 | 109.0 |
+| 衣.png (4096×2048 RGBA) | 2.5 | 103.2 | 0 | 108.3 |
+| 颜赤.tga (1024×1024 RGBA) | 39.8 | 4.6 | 8.9 | 53.3 |
+| 其余 10 张贴图 + 2 张 toon | | | | 约 38 |
+| **合计** | | **约 341** | **约 366** | **787.3** |
+
+透明 PNG 的 `png_alpha_stats`（整图 RGBA 解码）+ `alpha_grid`（又整图解码一次）
+占了大头：**同一张透明 PNG 被解码两次**。例如 衣2.png：alpha 92 ms + grid 121 ms；
+其中 `alpha_grid` 的 `decode_rgba` 单独微基准是 107 ms。4 张 4096×2048 RGBA 和
+纱.png 都走了这两步。Python 在同一 `Image.open` 里拿 alpha 通道后，直方图与网格复用，
+不重复解码。
+
+## PNG 解码 / 编码微基准（同一 RGBA 数据）
+
+| 文件 | Rust alpha_stats | Rust alpha_grid | Rust decode_rgba | Rust encode_png | Python PIL 解码(→RGBA) | Python PIL PNG 编码 |
+|---|---:|---:|---:|---:|---:|---:|
+| 衣2.png | 84.8 | 125.9 | 106.8 | 641.2 | 191.0 | 867.5 |
+| 衣3.png | 49.4 | 94.0 | 82.2 | 250.2 | 84.7 | 326.2 |
+| 纱.png | 52.4 | 76.5 | 64.6 | 462.5 | 97.3 | 484.0 |
+| 髪.png | 0（无 alpha） | 55.1 | 47.8 | 365.1 | 69.3 | 445.9 |
+| 颜赤.tga | — | — | 7.6 | 38.2 | 12.3 | 33.3 |
+| 31.bmp | — | — | 0.7 | 2.4 | 0.8 | 4.2 |
+
+- 单次解码两边同量级；Rust 的 PNG 编码比 Pillow 略快，但绝对值很大（4096×2048
+  RGBA 要 0.4–0.6 s）。**默认转换只在非 PNG 贴图（TGA/BMP 等）转 PNG 时编码**，
+  本模型只有颜赤.tga 一张，所以编码不是默认路径主因；开启 `--tex-max`/`--tex-jpeg`
+  或输入大量 BMP/TGA 时才需要重点优化。
+- 缩略图：转换器只是把 WebView 传来的 PNG 原样写盘 / 嵌进 VRM（`vrm_edit` 不做解码、
+  缩放或重新编码），所以不在这条转换耗时里；真正的截图编码在 three.js/WebView 内。
+
+## 优先优化项（待做）
+
+1. **Rust `prefetch` 真正并行**（`std::thread::scope` 或线程池，按 `threads` 参数）：
+   按 Python 4 线程的实测并行收益，787 ms 可望降到 250 ms 左右，直接使整体从
+   ~1.14 s 降到 ~0.6 s。
+2. **透明 PNG 解码一次复用**：`png_alpha_stats` 得到 RGBA 后直接用它做 alpha 直方图
+   与 `alpha_grid`，省掉约 366 ms 的第二次整图解码；可与 1 叠加。
+3. 若之后要优化 PNG 编码：目前 `png_from_rgba` 对大图很慢（约 0.4–0.6 s/张），
+   换更快的压缩级别或编码器前先确认 `--tex-max` / `--tex-jpeg` 的实际使用频率。
+
+## 复现
+
+```powershell
+# Rust 阶段 + 每张贴图耗时（stderr 输出 PROFILE / PROFILE_TEX）
+$env:VRMIFY_PROFILE='1'
+target\release\vrmify.exe convert <昔涟5.pmx> --out out.vrm --quiet 2>profile.txt
+
+# Rust 贴图微基准
+cargo run --release -p vrmify-core --example tex_bench -- <图片...>
+```
+
+`.docs/stage_profile.py`（Python 插桩）与 `.docs/profile_textures_py.py` 是本次测量用的
+临时脚本（.docs git 忽略）；Rust 阶段计时与微基准代码已经入库。
