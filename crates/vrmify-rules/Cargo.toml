@@ -8,5 +8,10 @@ rust-version.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-regex.workspace = true
 thiserror.workspace = true
+vrmify-formats = { path = "../vrmify-formats" }
+# 规则里的正则是 Python `re` 语法（含前后瞻、反向引用与作用域内联标志），
+# 标准 regex crate 无法表达；fancy-regex 提供回溯语义的超集。
+fancy-regex = "0.21"
+# 规则内容指纹（compute_sig）必须与 Python hashlib.md5 结果一致。
+md-5 = "0.11"
