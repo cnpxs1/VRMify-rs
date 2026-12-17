@@ -113,7 +113,8 @@ async fn static_files_and_state_work() {
         "/app.js",
         "/core.js",
         "/viewer/viewer-core.js",
-        "/viewer/vendor/three/three.module.min.js",
+        "/viewer/vendor/three/three.module.js",
+        "/viewer/vendor/three/three.core.js",
         "/viewer/vendor/three/addons/controls/OrbitControls.js",
     ] {
         let (status, ct, _) = send(&app, Method::GET, path, None).await;

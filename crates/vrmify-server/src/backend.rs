@@ -529,13 +529,16 @@ impl Backend {
         }
     }
 
-    /// 追加一条日志事件（同时写盘、进日志缓冲）。`en` 是英文版，Rust 版没有对照表，固定 None。
+    /// 追加一条日志事件（同时写盘、进日志缓冲）。`en` 为空时用原版日志模板自动翻译。
     pub fn log(&self, msg: &str, tag: Option<&str>, fid: Option<&str>, en: Option<&str>) -> u64 {
         let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+        let en_text = en
+            .map(str::to_string)
+            .or_else(|| vrmify_core::logtext::to_en(msg));
         let mut ev = json!({
             "type": "log",
             "msg": msg,
-            "en": en,
+            "en": en_text,
             "tag": tag,
             "file": fid,
             "ts": ts,
@@ -902,7 +905,8 @@ impl Backend {
             "error".to_string(),
             f.error.clone().map(Value::String).unwrap_or(Value::Null),
         );
-        m.insert("error_en".to_string(), Value::Null);
+        let error_en = f.error.as_deref().and_then(vrmify_core::logtext::to_en);
+        m.insert("error_en".to_string(), json!(error_en));
         m.insert(
             "tuned".to_string(),
             json!(!vrm_edit::is_empty(&user_edits(edits))),
@@ -1211,7 +1215,8 @@ fn entry_at(g: &Inner, idx: usize) -> Value {
         "error".to_string(),
         f.error.clone().map(Value::String).unwrap_or(Value::Null),
     );
-    m.insert("error_en".to_string(), Value::Null);
+    let error_en = f.error.as_deref().and_then(vrmify_core::logtext::to_en);
+    m.insert("error_en".to_string(), json!(error_en));
     m.insert("tuned".to_string(), json!(tuned));
     m.insert(
         "container".to_string(),
@@ -1510,10 +1515,34 @@ impl Backend {
                 todo.push((fid.clone(), path, name, edits, fopts, pwd, ext, size));
             }
         }
-        let mut st_done = 0usize;
-        let mut failed = 0usize;
-        let mut skipped = 0usize;
-        let mut finished = 0usize;
+        let total = todo.len();
+        let memories: Vec<f64> = todo
+            .iter()
+            .map(|t| pipeline::memory_estimate(&t.1))
+            .collect();
+        let jobs = vrmify_core::parallel::jobs_for(
+            total,
+            opts.get("jobs").and_then(Value::as_i64).unwrap_or(0),
+            Some(&memories),
+        );
+        struct ConvProgress {
+            done: usize,
+            failed: usize,
+            skipped: usize,
+            finished: usize,
+            running: HashMap<String, String>,
+            started_at: HashMap<String, Instant>,
+        }
+        let state = Mutex::new(ConvProgress {
+            done: 0,
+            failed: 0,
+            skipped: 0,
+            finished: 0,
+            running: HashMap::new(),
+            started_at: HashMap::new(),
+        });
+        let names: HashMap<String, String> =
+            todo.iter().map(|t| (t.0.clone(), t.2.clone())).collect();
         if total > 0 {
             self.log(
                 &format!("开始转换（{total} 个文件）"),
@@ -1522,71 +1551,131 @@ impl Backend {
                 None,
             );
         }
-        for (fid, path, name, edits, fopts, pwd, ext, _size) in todo {
-            if self.stop_requested() {
-                break;
-            }
-            let t0 = Instant::now();
-            self.update(
-                &fid,
-                json!({"status": "running", "error": null, "need_password": null}),
+        if jobs > 1 {
+            self.log(
+                &format!("并行转换 {jobs} 个文件（共 {total} 个）"),
+                Some("info"),
+                None,
+                None,
             );
-            self.emit(json!({"type": "progress", "index": finished, "total": total, "name": name}));
-            let res = {
-                let mut logf = |msg: &str, tag: Option<&str>| {
-                    self.log(msg, tag, Some(fid.as_str()), None);
-                };
-                let mut logger = Logger::new(&mut logf);
-                pipeline::convert_file(
-                    &path,
-                    Some(&fopts),
-                    &mut logger,
-                    None,
-                    Some(&edits),
-                    pwd.as_deref(),
-                    ext.as_ref(),
-                )
-            };
-            finished += 1;
-            match res {
-                Ok(paths) if !paths.is_empty() => {
-                    let outputs = self.outputs(&paths);
-                    self.update(
-                        &fid,
-                        json!({"status": "done", "outputs": outputs, "need_password": null}),
-                    );
-                    let secs = t0.elapsed().as_secs_f64();
-                    self.log(
-                        &format!("完成，用时 {secs:.1} 秒"),
-                        Some("ok"),
-                        Some(&fid),
-                        None,
-                    );
-                    st_done += 1;
-                }
-                Ok(_) => {
-                    self.update(
-                        &fid,
-                        json!({"status": "skipped", "outputs": [], "need_password": null}),
-                    );
-                    skipped += 1;
-                }
-                Err(e) => {
-                    let pw = pw_kind_from_error(&e).map(str::to_string);
-                    if pw.as_deref() == Some("wrong") {
-                        self.lock().passwords.remove(&fid);
-                    }
-                    let summary = e.to_string();
-                    self.log_failure(&summary, Some(&fid), pw.as_deref());
-                    self.update(
-                        &fid,
-                        json!({"status": "error", "error": summary, "need_password": pw}),
-                    );
-                    failed += 1;
-                }
-            }
-            self.emit(json!({"type": "progress", "index": finished, "total": total, "name": ""}));
         }
+        // Task 的结果保留 PipelineError，以便 done 回调像顺序路径一样识别压缩包密码错误；
+        // 外层 TaskFailure 只用于工作线程 panic 的兜底。
+        let mut tasks: Vec<
+            vrmify_core::parallel::Task<'_, String, Result<Vec<PathBuf>, pipeline::PipelineError>>,
+        > = Vec::with_capacity(total);
+        for (fid, path, _name, edits, fopts, pwd, ext, size) in todo {
+            tasks.push(vrmify_core::parallel::Task::new(
+                fid.clone(),
+                if jobs > 1 { size as f64 } else { 1.0 },
+                move |sink| {
+                    let mut logger = Logger::new(sink);
+                    Ok(pipeline::convert_file(
+                        &path,
+                        Some(&fopts),
+                        &mut logger,
+                        None,
+                        Some(&edits),
+                        pwd.as_deref(),
+                        ext.as_ref(),
+                    ))
+                },
+            ));
+        }
+        let _results = vrmify_core::parallel::run(
+            tasks,
+            jobs,
+            |fid: &String, msg: &str, tag: Option<&str>| {
+                self.log(msg, tag, Some(fid.as_str()), None);
+            },
+            Some(&mut |fid: &String| {
+                {
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    s.running
+                        .insert(fid.clone(), names.get(fid).cloned().unwrap_or_default());
+                    s.started_at.insert(fid.clone(), Instant::now());
+                }
+                self.update(
+                    fid,
+                    json!({"status": "running", "error": null, "need_password": null}),
+                );
+                let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                self.emit(json!({
+                    "type": "progress", "index": s.finished, "total": total,
+                    "name": s.running.values().cloned().collect::<Vec<_>>().join("、"),
+                }));
+            }),
+            Some(&mut |fid: &String,
+                       res: &Result<
+                Result<Vec<PathBuf>, pipeline::PipelineError>,
+                vrmify_core::parallel::TaskFailure,
+            >| {
+                let elapsed = {
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    s.running.remove(fid);
+                    s.finished += 1;
+                    s.started_at
+                        .remove(fid)
+                        .map(|t| t.elapsed().as_secs_f64())
+                        .unwrap_or(0.0)
+                };
+                match res {
+                    Ok(Ok(paths)) if !paths.is_empty() => {
+                        let outputs = self.outputs(paths);
+                        self.update(
+                            fid,
+                            json!({"status": "done", "outputs": outputs, "need_password": null}),
+                        );
+                        self.log(
+                            &format!("完成，用时 {elapsed:.1} 秒"),
+                            Some("ok"),
+                            Some(fid.as_str()),
+                            None,
+                        );
+                        state.lock().unwrap_or_else(|e| e.into_inner()).done += 1;
+                    }
+                    Ok(Ok(_)) => {
+                        self.update(
+                            fid,
+                            json!({"status": "skipped", "outputs": [], "need_password": null}),
+                        );
+                        state.lock().unwrap_or_else(|e| e.into_inner()).skipped += 1;
+                    }
+                    Ok(Err(e)) => {
+                        let pw = pw_kind_from_error(e).map(str::to_string);
+                        if pw.as_deref() == Some("wrong") {
+                            self.lock().passwords.remove(fid);
+                        }
+                        let summary = e.to_string();
+                        self.log_failure(&summary, Some(fid.as_str()), pw.as_deref());
+                        self.update(
+                            fid,
+                            json!({"status": "error", "error": summary, "need_password": pw}),
+                        );
+                        state.lock().unwrap_or_else(|e| e.into_inner()).failed += 1;
+                    }
+                    Err(f) => {
+                        let summary = f.summary.clone();
+                        self.log_failure(&summary, Some(fid.as_str()), None);
+                        self.update(
+                            fid,
+                            json!({"status": "error", "error": summary, "need_password": null}),
+                        );
+                        state.lock().unwrap_or_else(|e| e.into_inner()).failed += 1;
+                    }
+                }
+                let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                self.emit(json!({
+                    "type": "progress", "index": s.finished, "total": total,
+                    "name": s.running.values().cloned().collect::<Vec<_>>().join("、"),
+                }));
+            }),
+            Some(&|| self.stop_requested()),
+        );
+        let (st_done, failed, skipped, finished) = {
+            let s = state.lock().unwrap_or_else(|e| e.into_inner());
+            (s.done, s.failed, s.skipped, s.finished)
+        };
         if finished < total {
             self.log(
                 &format!("已停止，{} 个文件未转换", total - finished),
@@ -1660,49 +1749,76 @@ pub fn preview_locked(
     b.refresh_rules_locked(g);
     let want_pmx = g.opts.get("target").and_then(Value::as_str) == Some("pmx");
     let mut opts = g.opts.clone();
-    opts["target"] = json!("vrm");
+    opts["target"] = json!(if want_pmx { "pmx" } else { "vrm" });
     if want_pmx {
         // 「只转 PMX」：直接生成忠实于源文件的预览 GLB（不套 VRM 修正）。
-        // 目前支持直接拖入的 PMX；压缩包内成员的直通预览走原来的解压流程，暂未接入。
         let f = &g.files[idx0];
-        if f.kind != "pmx" {
-            return json!({"error": "PMX 直通预览目前只支持直接拖入的 PMX 文件"});
-        }
-        let src = f.path.clone();
-        let name = f.name.clone();
-        let model = vrmify_core::vrm_edit::model_key(&src);
-        let dir = b.tmp_dir.join("pmx_previews");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return json!({"error": format!("无法创建预览目录：{e}")});
-        }
-        let glb_path = dir.join(format!("{model}.glb"));
-        let mut log = vrmify_core::logging::Logger::none();
-        // 与 Python 服务端一致：预览也按机器可用线程并行预读贴图。
-        let preview_opts = vrmify_core::pmx_preview::PreviewOptions {
-            threads: vrmify_core::parallel::threads(),
-            ..Default::default()
-        };
-        match vrmify_core::pmx_preview::build_glb(
-            Some(&src),
-            &glb_path,
-            None,
-            None,
-            &mut log,
-            &preview_opts,
-        ) {
-            Ok(_) => {
-                let url = register_token_locked(g, &glb_path);
-                g.files[idx0].preview = Some(url.clone());
-                return json!({
-                    "url": url,
-                    "name": name,
-                    "source": "preview",
-                    "kind": "pmx",
-                    "model": model,
-                });
+        if f.kind == "pmx" {
+            let src = f.path.clone();
+            let name = f.name.clone();
+            let model = vrmify_core::vrm_edit::model_key(&src);
+            let dir = b.tmp_dir.join("pmx_previews");
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                return json!({"error": format!("无法创建预览目录：{e}")});
             }
-            Err(e) => return json!({"error": format!("PMX 预览失败：{e}")}),
+            let glb_path = dir.join(format!("{model}.glb"));
+            let mut log = vrmify_core::logging::Logger::none();
+            // 与 Python 服务端一致：预览也按机器可用线程并行预读贴图。
+            let preview_opts = vrmify_core::pmx_preview::PreviewOptions {
+                threads: vrmify_core::parallel::threads(),
+                ..Default::default()
+            };
+            return match vrmify_core::pmx_preview::build_glb(
+                Some(&src),
+                &glb_path,
+                None,
+                None,
+                &mut log,
+                &preview_opts,
+            ) {
+                Ok(_) => {
+                    let url = register_token_locked(g, &glb_path);
+                    g.files[idx0].preview = Some(url.clone());
+                    json!({
+                        "url": url,
+                        "name": name,
+                        "source": "preview",
+                        "kind": "pmx",
+                        "model": model,
+                    })
+                }
+                Err(e) => json!({"error": format!("PMX 预览失败：{e}")}),
+            };
         }
+        // 压缩包成员或非 PMX 源文件：先解压/转 PMX，再在后台生成直通 GLB。
+        let req_member: Option<String> = member.filter(|m| !m.is_empty()).map(str::to_string);
+        let token = format!(
+            "extract|pmx|{fid}|{}|{}|{}|{}",
+            req_member.clone().unwrap_or_default(),
+            opts_sig(&opts, "pmx"),
+            g.rules_sig,
+            force_temp
+        );
+        if g.preview_jobs.contains(&token) {
+            return json!({"pending": true});
+        }
+        g.preview_jobs.insert(token.clone());
+        g.files[idx0].preview_want = json!(token.clone());
+        let b2 = b.clone();
+        let fid2 = fid.to_string();
+        let opts2 = opts.clone();
+        let token2 = token.clone();
+        std::thread::spawn(move || {
+            run_pmx_preview_job(
+                &b2,
+                &fid2,
+                &token2,
+                req_member.as_deref(),
+                &opts2,
+                force_temp,
+            )
+        });
+        return json!({"pending": true});
     }
     let kind = g.files[idx0].kind.clone();
     let is_container = pipeline::CONTAINERS.contains(&kind.as_str());
@@ -2177,15 +2293,151 @@ fn run_vrm_preview(
 /// 预览失败：清掉任务标记、推一条带 error（和可选 need_password）的 preview 事件。
 fn finish_preview_error(b: &Arc<Backend>, fid: &str, key: &str, err: String, pw: Option<String>) {
     b.lock().preview_jobs.remove(key);
+    let err_en = vrmify_core::logtext::to_en(&err);
     let mut ev = json!({
         "type": "preview",
         "file": fid,
         "error": err,
-        "error_en": null,
+        "error_en": err_en,
     });
     if let Some(p) = pw {
         ev["need_password"] = json!(p);
     }
+    b.emit(ev);
+}
+
+/// PMX 直通预览失败：写 `[预览]` 日志并推 preview 错误事件。
+fn finish_pmx_preview_error(b: &Arc<Backend>, fid: &str, token: &str, msg: &str, pw: Option<&str>) {
+    b.log_failure(&format!("[预览] {msg}"), Some(fid), pw);
+    finish_preview_error(b, fid, token, msg.to_string(), pw.map(str::to_string));
+}
+
+/// 后台：为压缩包成员或非 PMX 源文件生成 PMX 直通预览 GLB。
+///
+/// 容器成员先解压，PMX 直接用；其它格式先走 `pipeline::to_pmx` 转成临时 PMX，
+/// 再调用 `pmx_preview::build_glb`（不需要 VRM 修正，也没套规则）。
+fn run_pmx_preview_job(
+    b: &Arc<Backend>,
+    fid: &str,
+    token: &str,
+    req_member: Option<&str>,
+    opts: &Value,
+    _force_temp: bool,
+) {
+    let (kind, path) = {
+        let mut g = b.lock();
+        let Some(idx) = find_idx(&g, fid) else {
+            g.preview_jobs.remove(token);
+            return;
+        };
+        (g.files[idx].kind.clone(), g.files[idx].path.clone())
+    };
+    let is_container = pipeline::CONTAINERS.contains(&kind.as_str());
+    let mut member: Option<ExtractedMember> = None;
+    let mut src = path;
+    let mut src_kind = kind;
+    let mut source_tag = "preview";
+    if is_container {
+        b.emit(json!({"type": "preview_busy", "file": fid, "stage": "extract"}));
+        let ext = match b.extract_sync(fid) {
+            Ok(Some(ext)) => ext,
+            Ok(None) => {
+                b.lock().preview_jobs.remove(token);
+                return;
+            }
+            Err(e) => {
+                finish_pmx_preview_error(b, fid, token, &e.msg, e.pw.as_deref());
+                return;
+            }
+        };
+        let mut g = b.lock();
+        let Some(idx) = find_idx(&g, fid) else {
+            g.preview_jobs.remove(token);
+            return;
+        };
+        if g.files[idx].preview_want.as_str() != Some(token) {
+            g.preview_jobs.remove(token);
+            return;
+        }
+        let want = req_member
+            .map(str::to_string)
+            .or_else(|| g.files[idx].active_member.clone());
+        let Some(m) = find_member(&ext.members, want.as_deref()).cloned() else {
+            g.preview_jobs.remove(token);
+            drop(g);
+            finish_pmx_preview_error(b, fid, token, "file not found", None);
+            return;
+        };
+        g.files[idx].active_member = Some(m.rel.clone());
+        src = m.path.clone();
+        src_kind = m.kind.clone();
+        source_tag = if m.kind == "pmx" { "output" } else { "preview" };
+        member = Some(m);
+    }
+    b.emit(json!({"type": "preview_busy", "file": fid}));
+    let out_dir = b.tmp_dir.join(fid).join(util::hash_hex(token, 10));
+    if let Err(e) = fs::create_dir_all(&out_dir) {
+        finish_pmx_preview_error(b, fid, token, &format!("无法创建预览目录：{e}"), None);
+        return;
+    }
+    let mut logf = |msg: &str, tag: Option<&str>| b.preview_log(msg, tag, fid);
+    let mut logger = Logger::new(&mut logf);
+    let pmx_path = if src_kind == "pmx" {
+        src.clone()
+    } else {
+        match pipeline::to_pmx(&src, &src_kind, &out_dir.join("pmx"), opts, &mut logger) {
+            Ok(paths) if !paths.is_empty() => paths[paths.len() - 1].clone(),
+            Ok(_) => {
+                finish_pmx_preview_error(b, fid, token, "没有生成 PMX 文件", None);
+                return;
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                finish_pmx_preview_error(b, fid, token, &msg, pw_kind_from_error(&e));
+                return;
+            }
+        }
+    };
+    let glb_path = out_dir.join(format!("{}.glb", util::hash_hex(token, 16)));
+    let preview_opts = vrmify_core::pmx_preview::PreviewOptions {
+        threads: vrmify_core::parallel::threads(),
+        ..Default::default()
+    };
+    if let Err(e) = vrmify_core::pmx_preview::build_glb(
+        Some(&pmx_path),
+        &glb_path,
+        None,
+        None,
+        &mut logger,
+        &preview_opts,
+    ) {
+        finish_pmx_preview_error(b, fid, token, &format!("PMX 预览失败：{e}"), None);
+        return;
+    }
+    let url = b.file_url(&glb_path);
+    {
+        let mut g = b.lock();
+        g.preview_jobs.remove(token);
+        if let Some(idx) = find_idx(&g, fid) {
+            g.files[idx].preview = Some(url.clone());
+            g.files[idx].preview_path = None;
+        }
+    }
+    let display_name = util::file_name(&pmx_path);
+    let model = member
+        .as_ref()
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| vrm_edit::model_key(&pmx_path));
+    let mut ev = pv_res(
+        &url,
+        &display_name,
+        source_tag,
+        member.as_ref().map(|m| m.rel.as_str()),
+        Some(&model),
+    );
+    ev["type"] = json!("preview");
+    ev["file"] = json!(fid);
+    ev["kind"] = json!("pmx");
     b.emit(ev);
 }
 
@@ -2209,11 +2461,12 @@ fn run_container_preview(
             let msg = format!("[预览] {}", e.msg);
             b.log_failure(&msg, Some(fid), e.pw.as_deref());
             b.lock().preview_jobs.remove(token);
+            let err_en = vrmify_core::logtext::to_en(&e.msg);
             let mut ev = json!({
                 "type": "preview",
                 "file": fid,
                 "error": e.msg,
-                "error_en": null,
+                "error_en": err_en,
             });
             if let Some(p) = e.pw {
                 ev["need_password"] = json!(p);
@@ -2240,7 +2493,8 @@ fn run_container_preview(
         drop(g);
         let err = "file not found".to_string();
         b.log_failure(&format!("[预览] {err}"), Some(fid), None);
-        b.emit(json!({"type": "preview", "file": fid, "error": err, "error_en": null}));
+        let err_en = vrmify_core::logtext::to_en(&err);
+        b.emit(json!({"type": "preview", "file": fid, "error": err, "error_en": err_en}));
         return;
     };
     g.files[idx].active_member = Some(m.rel.clone());
@@ -2284,7 +2538,8 @@ fn run_container_preview(
         ev["file"] = json!(fid);
         b.emit(ev);
     } else if let Some(err) = res.get("error").cloned() {
-        b.emit(json!({"type": "preview", "file": fid, "error": err, "error_en": null}));
+        let err_en = vrmify_core::logtext::to_en(err.as_str().unwrap_or(""));
+        b.emit(json!({"type": "preview", "file": fid, "error": err, "error_en": err_en}));
     }
 }
 
@@ -2421,11 +2676,12 @@ impl Backend {
             if let Err(e) = res {
                 let msg = format!("[预览] {}", e.msg);
                 b.log_failure(&msg, Some(&fid2), e.pw.as_deref());
+                let err_en = vrmify_core::logtext::to_en(&e.msg);
                 let mut ev = json!({
                     "type": "members",
                     "file": fid2,
                     "error": e.msg,
-                    "error_en": null,
+                    "error_en": err_en,
                 });
                 if let Some(p) = e.pw {
                     ev["need_password"] = json!(p);
@@ -2524,7 +2780,11 @@ impl Backend {
         }
         let info = match vrm_edit::describe(&targets[0]) {
             Ok(v) => v,
-            Err(e) => return json!({"error": e.to_string(), "error_en": null}),
+            Err(e) => {
+                let msg = e.to_string();
+                let en = vrmify_core::logtext::to_en(&msg);
+                return json!({"error": msg, "error_en": en});
+            }
         };
         let key = vrm_edit::model_key(&targets[0]);
         let th = vrm_edit::thumb_for(&edits, &targets[0]);

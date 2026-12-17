@@ -10,6 +10,7 @@ pub mod fbx2pmx;
 pub mod flat;
 pub mod humanoid;
 pub mod logging;
+pub mod logtext;
 pub mod materials;
 pub mod mathutil;
 pub mod mesh;
