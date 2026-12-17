@@ -26,8 +26,8 @@
 
 ## Highlights
 
-- **One window, nothing to install.** Portable builds for Windows, macOS and Linux. The converter itself is plain Python, so there
-  is no Blender, Unity or add-on chain to set up.
+- **One window, nothing to install.** Portable builds for Windows, macOS and Linux. The converter is a native Rust
+  implementation, with no Blender, Unity or add-on chain to set up.
 - **Looks right out of the box.** MToon toon shading built from the PMX toon textures, transparency decided per
   texture, A-pose raised to T-pose, and VRoid-style emotion presets that move brows, eyes and mouth together.
 - **Physics that moves like a native VRM.** PMX rigid bodies become VRM 1.0 SpringBone chains and colliders with
@@ -175,19 +175,22 @@ is kept).
 ## Command line
 
 ```bash
-python convert/pmx2vrm.py "model.pmx" -o "model.vrm"     # VRM 1.0
-python convert/pmx2vrm.py "model.pmx" --spec 0x          # VRM 0.x
-python convert/pmx2vrm.py "model.pmx" --rules my.json    # with custom JSON rules (Conversion rules → Manage… or Alt+Shift+R)
-python convert/fbx2pmx.py "model.fbx" -o "model.pmx"     # other formats → PMX, then VRM
-python tools/qa/check_vrm.py "model.vrm"                 # validate a VRM (structure + official schema)
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm"     # VRM 1.0
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --spec 0x
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --rules my.json
+
+# FBX, uemodel, PSK, XPS and archives: add them in the desktop app (the CLI currently takes PMX input).
 ```
+
+After `cargo build --release -p vrmify-cli`, the executable is `target/release/vrmify.exe`.
 
 ## FAQ
 
 <details>
 <summary><b>Unity or a game hangs while importing</b></summary>
 
-Usually UniVRM hit invalid data. Check the file with `python tools/qa/check_vrm.py file.vrm`. A Unity app's log at
+Usually UniVRM hit invalid data. In a source checkout with the separate Python oracle worktree, check the file with
+`python tools/qa/check_vrm.py file.vrm`. A Unity app's log at
 `%USERPROFILE%\AppData\LocalLow\<company>\<product>\Player.log` names the exception.
 </details>
 
@@ -239,40 +242,44 @@ Turn on "Extra 180° turn" or try another "Texture alpha" mode on the Other form
 
 ## Running from source
 
-Python 3.10 or newer.
+Rust 1.85 or newer is required. For the desktop window, also install the platform prerequisites for Tauri 2
+(Windows 10/11 needs the WebView2 Runtime, which already ships with Windows 11). Node.js 20+ and pnpm are only needed
+for the workspace tooling and frontend vendor checks.
 
 ```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt   # optional: pywebview (own window), Pillow (faster textures)
-python ui/app.py                                # or double-click VRMify.bat; --browser opens it in the browser
+pnpm install
+cargo run -p vrmify-desktop                   # Tauri window (system WebView2)
+cargo run -p vrmify-server -- --port 8765      # browser mode: open http://127.0.0.1:8765
+cargo run -p vrmify-cli -- convert model.pmx -o model.vrm
 ```
 
-Without the optional packages conversion still works; the UI opens in the browser and texture slimming is
-unavailable.
+The runtime is Rust; `ui/web` and `ui/viewer` are plain HTML/JS with vendored three.js, so there is no frontend
+build step. Python is not needed to run VRMify.
 
 <details>
 <summary><b>Project layout and development</b></summary>
 
 ```
-convert/   converters: pmx2vrm.py (PMX → VRM) and its stages in vrmconv/, rules/ (built-in JSON rules engine),
-           fbx2pmx / uemodel2pmx / psk2pmx / xps2pmx, pipeline.py (the app's conversion flow), vrm_edit.py (Tune)
-formats/   file formats: pmxio, vrmio (GLB), fbx_reader, uemodelio, pskio, xpsio, archive
-ui/        desktop app: app.py (entry), server.py (backend), web/ (pages), viewer/ (three-vrm preview)
-tests/     unit tests on small generated models (synth.py)
-tools/     batch conversion, VRM checks, physics tests, regression on real models, release build
-docs/      conversion notes
+crates/vrmify-formats  file formats: PMX, GLB/VRM, FBX, uemodel, PSK, XPS, archives, images
+crates/vrmify-rules    JSON conversion rules engine
+crates/vrmify-core     conversion stages, Tune, checks, SpringBone, pipeline
+crates/vrmify-cli      `vrmify` command-line converter
+crates/vrmify-server   local HTTP backend and static UI server
+crates/vrmify-desktop  Tauri 2 desktop shell
+ui/web, ui/viewer      frontend pages and three-vrm preview (pnpm-managed vendor files)
+tools/qa               QA checks: VRM validation, SpringBone dynamics, snapshots
+tools/rust_parity      parity scripts that run against the separate Python oracle worktree
+docs/                  conversion and migration notes
 ```
 
 ```bash
-pip install -r requirements-dev.txt           # jsonschema, pyinstaller, …
-python -m unittest discover -s tests          # unit tests
-python tools/regress.py record <model dir>    # record results on your own models (kept out of the repo)
-python tools/regress.py check                 # re-convert and compare after a change
-python tools/build_release.py                 # → dist/VRMify-v<version>-win64.zip
+cargo test --workspace
+pnpm run vendor:check
 ```
 
-Releases: bump `ui/version.py`, commit, push a `v<version>` tag; GitHub Actions tests, builds, smoke-tests the exe
-and drafts the release.
+The old Python implementation is no longer part of this branch; it lives only in a separate `VRMify-oracle`
+worktree used for parity checks (see `docs/oracle-worktree.md`). The Rust/Tauri release packaging pipeline is not
+set up yet.
 </details>
 
 ## Contributing

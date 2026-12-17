@@ -26,7 +26,7 @@
 
 ## 亮点
 
-- **一个窗口，不用安装。** 提供 Windows、macOS、Linux 免安装包，转换器本身是纯 Python，不需要配置 Blender、Unity 或插件。
+- **一个窗口，不用安装。** 提供 Windows、macOS、Linux 免安装包，转换器是 Rust 原生实现，不需要配置 Blender、Unity 或插件。
 - **转出来就好看。** 按 PMX 的 toon 贴图生成 MToon 卡通着色，透明按贴图逐张判定，A-pose 自动抬成 T-pose，
   情绪表情像 VRoid 一样眉、眼、嘴一起变。
 - **物理手感接近原生 VRM。** PMX 刚体按头发、裙摆、飘带、尾/披风、袖口与饰品 7 类独立标定成 VRM 1.0 SpringBone，
@@ -161,12 +161,14 @@
 ## 命令行
 
 ```bash
-python convert/pmx2vrm.py "model.pmx" -o "model.vrm"     # VRM 1.0
-python convert/pmx2vrm.py "model.pmx" --spec 0x          # VRM 0.x
-python convert/pmx2vrm.py "model.pmx" --rules my.json    # 加载自定义 JSON 规则（界面在「转换规则 → 管理…」或 Alt+Shift+R）
-python convert/fbx2pmx.py "model.fbx" -o "model.pmx"     # 其它格式 → PMX，再转 VRM
-python tools/qa/check_vrm.py "model.vrm"                 # 检查 VRM（结构 + 官方 Schema）
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm"     # VRM 1.0
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --spec 0x
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --rules my.json
+
+# FBX、uemodel、PSK、XPS 和压缩包：在桌面程序里加入（命令行目前只接收 PMX）
 ```
+
+执行 `cargo build --release -p vrmify-cli` 后，可执行文件是 `target/release/vrmify.exe`。
 
 ## 常见问题
 
@@ -180,7 +182,8 @@ python tools/qa/check_vrm.py "model.vrm"                 # 检查 VRM（结构 +
 <details>
 <summary><b>Unity 或游戏导入时卡住</b></summary>
 
-多半是 UniVRM 遇到了不合规的数据。用 `python tools/qa/check_vrm.py 文件.vrm` 检查；Unity 程序的日志在
+多半是 UniVRM 遇到了不合规的数据。在带有独立 Python oracle 工作区的源码目录里，用
+`python tools/qa/check_vrm.py 文件.vrm` 检查；Unity 程序的日志在
 `%USERPROFILE%\AppData\LocalLow\<公司>\<产品>\Player.log`，里面有具体的异常。
 </details>
 
@@ -220,38 +223,42 @@ SpringBone 是 MMD 物理的近似。在「调整」里整体或逐条链调硬�
 
 ## 从源码运行
 
-需要 Python 3.10 或更高版本。
+需要 Rust 1.85 或更高版本。桌面窗口还需要 Tauri 2 的平台依赖（Windows 10/11 需要 WebView2 Runtime，
+Windows 11 已自带）。Node.js 20+ 和 pnpm 只用于工作区工具与前端 vendor 检查。
 
 ```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt   # 可选：pywebview（独立窗口）、Pillow（贴图处理更快）
-python ui/app.py                                # 或双击 VRMify.bat；--browser 用浏览器打开界面
+pnpm install
+cargo run -p vrmify-desktop                   # Tauri 窗口（系统 WebView2）
+cargo run -p vrmify-server -- --port 8765      # 浏览器模式：打开 http://127.0.0.1:8765
+cargo run -p vrmify-cli -- convert model.pmx -o model.vrm
 ```
 
-不装可选依赖也能转换，只是界面会在浏览器里打开，也不能瘦身贴图。
+运行时全部是 Rust；`ui/web` 和 `ui/viewer` 是普通 HTML/JS，three.js 已经放进 vendor，没有前端构建步骤。
+运行 VRMify 不需要 Python。
 
 <details>
 <summary><b>目录结构和开发</b></summary>
 
 ```
-convert/   转换器：pmx2vrm.py（PMX → VRM）及其各阶段 vrmconv/，rules/（内置 JSON 规则引擎），
-           fbx2pmx / uemodel2pmx / psk2pmx / xps2pmx，pipeline.py（界面的转换流程），vrm_edit.py（调整）
-formats/   文件格式：pmxio、vrmio（GLB）、fbx_reader、uemodelio、pskio、xpsio、archive
-ui/        桌面程序：app.py（入口）、server.py（后端）、web/（页面）、viewer/（three-vrm 预览）
-tests/     单元测试（用 synth.py 生成的小模型）
-tools/     批量转换、VRM 检查、物理测试、真实模型回归、打包发布
-docs/      转换说明
+crates/vrmify-formats  文件格式：PMX、GLB/VRM、FBX、uemodel、PSK、XPS、压缩包、图像
+crates/vrmify-rules    JSON 转换规则引擎
+crates/vrmify-core     转换各阶段、调整、校验、SpringBone、转换流程
+crates/vrmify-cli      `vrmify` 命令行转换器
+crates/vrmify-server   本机 HTTP 后端与静态界面服务
+crates/vrmify-desktop  Tauri 2 桌面壳
+ui/web, ui/viewer      前端页面与 three-vrm 预览（vendor 由 pnpm 管理）
+tools/qa               QA 工具：VRM 检查、SpringBone 动态测试、截图
+tools/rust_parity      针对独立 Python oracle 工作区的对照脚本
+docs/                  转换与迁移说明
 ```
 
 ```bash
-pip install -r requirements-dev.txt           # jsonschema、pyinstaller 等
-python -m unittest discover -s tests          # 单元测试
-python tools/regress.py record <模型目录>      # 用自己的模型记录基准（不进仓库）
-python tools/regress.py check                 # 改代码后重转并对比
-python tools/build_release.py                 # → dist/VRMify-v<版本>-win64.zip
+cargo test --workspace
+pnpm run vendor:check
 ```
 
-发版：改 `ui/version.py`，提交，推送 `v<版本>` 标签；GitHub Actions 会测试、打包、冒烟测试 exe 并创建草稿 Release。
+旧的 Python 实现已经不在这个分支里，只留在独立的 `VRMify-oracle` worktree 中供对照检查使用
+（见 `docs/oracle-worktree.md`）。Rust/Tauri 的正式发布打包流程还没有接入。
 </details>
 
 ## 参与贡献

@@ -1,26 +1,30 @@
-# 推送到 main（改了代码时）跑单元测试。用 tests/synth.py 合成的小模型，不需要真实模型；
-# 真实模型的回归对比（tools/regress.py）只能在本机跑。
+# Rust 核心与服务端测试；前端 vendor 一致性检查。真实模型/对照测试只在本机跑（需要 oracle 和本地模型）。
+# 旧的 Python 测试与 Python 发布 workflow 已随 Python 实现一起移除；Rust/Tauri 的发行流程尚未接入。
 name: Tests
 
 on:
   push:
     branches: [main]
     paths:
-      - "convert/**"
-      - "formats/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "ui/**"
-      - "tests/**"
       - "tools/**"
-      - "requirements*.txt"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/test.yml"
   pull_request:
     paths:
-      - "convert/**"
-      - "formats/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "ui/**"
-      - "tests/**"
       - "tools/**"
-      - "requirements*.txt"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/test.yml"
   workflow_dispatch:
 
@@ -32,47 +36,28 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Tests (${{ matrix.os }})
+  rust:
+    name: Rust tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        # 桌面壳需要系统 WebView/Tauri 依赖，不在通用 CI 里编译；先覆盖纯 Rust 的库、CLI 和服务端。
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
-      - uses: actions/cache@v4
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
         with:
-          path: tools/qa/.schema-cache
-          key: vrm-schema-v1-${{ hashFiles('tools/qa/check_vrm.py') }}
-      # 官方 VRM Schema 校验 + 贴图瘦身；pywebview 只有界面窗口要用，这里不装
-      - run: pip install "jsonschema>=4.18" "Pillow>=10"
-      - env:
-          VRMIFY_REQUIRE_SCHEMA: "1"
-        run: python -W default -W error::ResourceWarning -m unittest discover -s tests -v
-
-  test-stdlib-opt:
-    name: Tests (pure-stdlib, no Pillow, python -OO)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - uses: actions/cache@v4
-        with:
-          path: tools/qa/.schema-cache
-          key: vrm-schema-v1-${{ hashFiles('tools/qa/check_vrm.py') }}
-      # 仅装 jsonschema 验证官方 Schema；刻意不装 Pillow，确保纯标准库回退与 -OO 优化模式均可通过
-      - run: pip install "jsonschema>=4.18"
-      - env:
-          VRMIFY_REQUIRE_SCHEMA: "1"
-        run: python -OO -W default -W error::ResourceWarning -m unittest discover -s tests -v
+          version: 12.29.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run vendor:check
+      - run: cargo test --workspace --exclude vrmify-desktop
 
   js-check:
     name: Frontend & QA JS syntax
@@ -82,7 +67,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - run: |
           for f in ui/viewer/viewer-core.js ui/web/*.js tools/qa/harness/*.mjs; do
             node --check "$f" || exit 1

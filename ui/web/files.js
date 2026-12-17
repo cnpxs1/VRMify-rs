@@ -211,8 +211,8 @@ export function renderFiles() {
   syncStartButton();
 }
 
-// In the pywebview window files come with their paths: the native dialog (/api/pick) and the backend's own drop
-// handler (ui/app.py). A plain browser never shows the page a path, so there the files are uploaded to the local
+// In the desktop window files come with their paths: the native dialog (/api/pick) and the desktop shell's own drop
+// handler (crates/vrmify-desktop). A plain browser never shows the page a path, so there the files are uploaded to the local
 // program instead (into a temp folder, folders keep their structure so a PMX still finds its textures) and added
 // from there (/api/upload, /api/upload/done).
 const pickFiles = () => (S.native ? api('/api/pick', { folder: false }) : $('upFiles').click());

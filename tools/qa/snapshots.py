@@ -7,7 +7,7 @@
     python tools/qa/snapshots.py a.vrm --custom -o a.png                   再加上模型自己的自定义表情
 
 用无界面的 Edge / Chrome 渲染，渲染部分就是界面预览用的 ui/viewer/viewer-core.js（three-vrm + MToon），
-和程序里看到的一样。改表情相关代码前后各拍一张，比对哪里变了；也可以把 tools/regress.py 的样本拍下来看。
+和程序里看到的一样。改表情相关代码前后各拍一张，比对哪里变了。
 模型自己没有的表情格子标「无」，不会拿中性脸冒充。
 
 需要本机装了 Edge 或 Chrome（--browser 指定路径）。WebGL 走软件渲染（SwiftShader），不依赖显卡。
@@ -41,7 +41,7 @@ SHOTS += [["look" + k, "face", {}, v] for k, v in
 
 PAGE = r"""<!doctype html><meta charset="utf-8">
 <script type="importmap">{ "imports": {
-  "three": "/viewer/vendor/three/three.module.min.js",
+  "three": "/viewer/vendor/three/three.module.js",
   "three/addons/": "/viewer/vendor/three/addons/",
   "@pixiv/three-vrm": "/viewer/vendor/three-vrm/three-vrm.module.min.js" } }</script>
 <body style="margin:0;background:#222">
@@ -234,6 +234,10 @@ def row_label(path, all_paths):
 
 def to_vrms(paths, tmp, log):
     """→ [(行标签, VRM 路径)]；不是 VRM 的先用当前代码转（临时目录，按 VRM 1.0 的默认选项）。"""
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(ROOT, "tools", "rust_parity"))
+    from oracle_root import find_oracle_root
+    sys.path.insert(0, str(find_oracle_root(Path(ROOT))))
     from convert import pipeline
     out = []
     for i, p in enumerate(paths):

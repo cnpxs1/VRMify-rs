@@ -1,8 +1,8 @@
 # VRMify Rust 重写（方案 A）
 
 目标：后端与转换核心改为 Rust；桌面壳用 Tauri；3D 预览继续使用现有
-`ui/web` + `ui/viewer` + three-vrm。迁移期间 Python 实现保留为 oracle（对照基准），
-对照测试通过后逐步撤掉 Python。
+`ui/web` + `ui/viewer` + three-vrm。Python 实现只保留在独立的 oracle worktree 中作为对照基准，
+dev 工作区不再包含它。
 
 ## 分层
 
@@ -67,7 +67,8 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 - [x] `logtext.py`：`logtext.rs`（320 条模板 + 参数/异常前缀匹配，模板表由 `tools/gen_logtext_templates.py` 从原版生成），服务端日志与错误 `en` / `error_en` 已接通
 - [x] `longpath.py`：`vrmify-formats/longpath.rs`（`\\?\` / `\\?\UNC\` 前缀、短路径透传、`probe`）；外部解压工具（7-Zip / WinRAR / Bandizip / bsdtar）的命令行路径也走扩展长度形式；Rust 标准库文件 API 在 Windows 自带长路径处理
 - [x] 服务端差异补齐：多文件按 `jobs` 并行转换（`parallel::run`，带权重/停止/进度）、压缩包成员与非 PMX 源的 `target=pmx` 预览（后台解压→必要时转 PMX→`pmx_preview`）
-- [ ] 逐步撤掉 Python（Python 版目前仍保留为 oracle / 参考实现）
+- [x] 撤掉 dev 的 Python 实现：Python 源码、测试、requirements、PyInstaller 脚本与旧 Python 工具迁出；
+      只保留 Rust/Tauri、JS 前端和 Python QA/对照工具（QA 工具通过独立 oracle worktree 使用原版读取器）
 
 ## 运行 Rust 版
 
@@ -96,7 +97,8 @@ cargo run -p vrmify-cli -- apply model.vrm edits.json --out tuned.vrm
 
 Rust 运行时与 Python 已解耦：`crates/` 中没有任何运行时代码调用 Python；
 实测在把 `PATH` 限制为 `C:\Windows\System32;C:\Windows`（找不到 `py`/`python`）时
-`vrmify.exe convert ...` 仍成功写出 VRM。Python 目录目前仅作为 oracle / 对照脚本的参考实现保留。
+`vrmify.exe convert ...` 仍成功写出 VRM。dev 工作区已没有 `convert/`、`formats/`、`tests/` 等
+Python 实现；它们只存在于独立的 `VRMify-oracle` worktree，供 `tools/rust_parity` 和 QA 工具读取。
 
 对照脚本（.docs 参考模型在本地，不入库）：
 
@@ -116,7 +118,7 @@ py -3 tools/rust_parity/check_pmx_preview.py  # PMX 直通预览 7/7
 ## 已知 Rust 版与 Python 版差异（尚未补齐）
 
 - 浏览器模式可用；Tauri 窗口使用系统 WebView2。
-- 未构建安装包（bundle）。
+- 尚未构建安装包（bundle），新的 Rust/Tauri 发布流程也还未接入（旧 Python release workflow 已移除）。
 
 已知有意差异：Rust 的 `human_b` 用 `BTreeMap`，VRM 0.x 扩展里的
 `humanoid.humanBones` 与 `blendShapeGroups` 数组顺序与 Python 不同（按名字解释，

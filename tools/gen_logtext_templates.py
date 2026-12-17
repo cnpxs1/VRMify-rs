@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """从 Python 原版的 convert/logtext.py 生成 Rust 的日志英文模板。
 
-用法（在仓库根目录）：
+用法（在仓库根目录；默认从独立 oracle 工作区读取模板）：
     py -3 tools/gen_logtext_templates.py [--source D:\\Code\\VRMify-oracle\\convert\\logtext.py]
 
 只生成 `crates/vrmify-core/src/logtext_templates.rs`；匹配算法在 logtext.rs 里手写。
@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT = ROOT.parent / "VRMify-oracle" / "convert" / "logtext.py"
 OUT = ROOT / "crates" / "vrmify-core" / "src" / "logtext_templates.rs"
 
 
@@ -42,9 +42,15 @@ def rust_string(s: str) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", default=str(DEFAULT))
+    ap.add_argument("--source", default="")
     a = ap.parse_args()
-    source = Path(a.source).resolve()
+    if a.source:
+        source = Path(a.source).resolve()
+    else:
+        sys.path.insert(0, str(ROOT / "tools" / "rust_parity"))
+        from oracle_root import find_oracle_root
+
+        source = find_oracle_root(ROOT) / "convert" / "logtext.py"
     spec = importlib.util.spec_from_file_location("python_logtext", source)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

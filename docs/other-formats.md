@@ -3,16 +3,16 @@
 FBX、unitypackage、uemodel、psk / pskx、xps 先转成 PMX，再走 [PMX → VRM](pmx-to-vrm.md)。图形界面里默认一路转到 VRM，
 中间的 PMX 和解包出来的资源放在临时目录，输出目录只有 VRM；「转换成」选「只转 PMX」时输出 PMX 和 `textures/`。
 
+> Rust 版的其它格式入口在桌面程序里（加入文件后按当前选项转换成 PMX 或 VRM）；Rust 命令行目前只提供
+> PMX → VRM。下面列出的是各格式的行为与选项含义。原版 Python 命令行工具只在 oracle 工作区保留。
+
 转出的 PMX 也能直接在 MMD / PmxEditor 里用：文本编码是 MMD 要求的 UTF-16LE，材质不使用 toon，每个顶点最多 4 根
 骨骼权重，贴图拷进 `textures/`。
 
 ## FBX / unitypackage
 
 ```bash
-python convert/fbx2pmx.py "model.fbx" -o "model.pmx"
-python convert/fbx2pmx.py "model.fbx" --info                      # 只看结构，不转换
-python formats/unitypackage_unpack.py "pack.unitypackage" --list  # 列出包里的文件
-python formats/unitypackage_unpack.py "pack.unitypackage" -o out  # 解包
+# 在桌面程序里加入 .fbx / .unitypackage（或直接拖入文件夹）
 ```
 
 | 参数 | 说明 |
@@ -44,8 +44,7 @@ python formats/unitypackage_unpack.py "pack.unitypackage" -o out  # 解包
 FortnitePorting / FModel 导出的 `.uemodel`（UEFormat v1～v10）。
 
 ```bash
-python convert/uemodel2pmx.py "model.uemodel" -o "model.pmx"
-python convert/uemodel2pmx.py "part.uemodel" --align-to "body.uemodel"   # 把拆开的部件放回整身模型上
+# 在桌面程序里加入 .uemodel；拆开的部件可在「其它格式」页选对齐的整身模型
 ```
 
 | 参数 | 说明 |
@@ -63,7 +62,7 @@ python convert/uemodel2pmx.py "part.uemodel" --align-to "body.uemodel"   # 把�
 ## psk / pskx（Unreal ActorX）
 
 ```bash
-python convert/psk2pmx.py "model.pskx" -o "model.pmx"
+# 在桌面程序里加入 .psk / .pskx
 ```
 
 | 参数 | 说明 |
@@ -86,7 +85,7 @@ python convert/psk2pmx.py "model.pskx" -o "model.pmx"
 ## xps（XNALara）
 
 ```bash
-python convert/xps2pmx.py "model.xps" -o "model.pmx"
+# 在桌面程序里加入 .xps
 ```
 
 | 参数 | 说明 |
@@ -106,7 +105,6 @@ XPS 的英文描述式骨名（`arm left elbow`、`leg right knee` …）转成 
 锚点数据，而 `.psk` 也是 Unreal 网格的扩展名。点确定即可，模型不受影响；把 PMX 换个名字或文件夹，或者关掉
 `[ファイル] → [アンカーデータの自動読み込み／保存]` 就不会再弹。
 
-**MMD 提示无法载入 PMX**：MMD 只读 UTF-16LE 编码的 PMX。本工具输出的都是 UTF-16LE；别处来的文件可以用
-`python formats/pmxio.py "旧文件.pmx"` 转换编码（`-o` 指定输出，`--in-place` 覆盖原文件）。
+**MMD 提示无法载入 PMX**：MMD 只读 UTF-16LE 编码的 PMX。本工具输出的都是 UTF-16LE。
 
 **模型背对镜头 / 躺倒**：FBX 用 `--face-180`；其它格式的轴约定是固定的，遇到特殊的源文件可以在 PmxEditor 里绕 Y 转 180°。

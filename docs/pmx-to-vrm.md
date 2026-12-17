@@ -1,25 +1,27 @@
 # PMX → VRM 转换说明
 
-PMX → VRM 的转换规则和命令行用法。转换器只用 Python 标准库，直接读写二进制格式，不依赖 Blender、
-mmd_tools、Unity 或 UniVRM。
+PMX → VRM 的转换规则和命令行用法。Rust 转换器直接读写二进制格式，不依赖 Blender、mmd_tools、Unity 或 UniVRM。
 
 ## 命令行
 
 ```bash
 # VRM 1.0（默认）
-python convert/pmx2vrm.py "model.pmx" -o "model.vrm"
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm"
 
 # VRM 0.x（只认 0.x 的软件用）
-python convert/pmx2vrm.py "model.pmx" --spec 0x --title "名字" --author "作者"
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --spec 0x --title "名字" --author "作者"
 
-# 检查输出（结构 + VRM 官方 JSON Schema，需要 jsonschema）
-python tools/qa/check_vrm.py "model.vrm"
+# 加载自定义规则
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --rules my.json
 ```
+
+完整选项见 `cargo run -p vrmify-cli -- convert --help`。输出结构/Schema 的开发检查可用
+`python tools/qa/check_vrm.py "model.vrm"`（需要独立 Python oracle 工作区，见 [oracle-worktree.md](oracle-worktree.md)）。
 
 | 参数 | 说明 |
 |---|---|
 | `--spec 1.0` / `--spec 0x` | VRM 版本，默认 1.0 |
-| `--scale auto` / 倍率 | 默认把身高归一到 1.6 m |
+| `--scale auto` / 倍率 | 原版 Python CLI 的缩放选项；Rust CLI 当前未暴露缩放参数 |
 | `--keep-pose` | 保留原姿势（默认把手臂、手、手指摆成 VRM 规范的 T-pose） |
 | `--keep-control-bones` | 保留没有权重的中间骨（全ての親 / センター / グルーブ / 腰 等；默认去掉，层级像 VRoid）。IK、末端骨这类不起作用的骨总会去掉 |
 | `--flip-winding` | 强制反转三角形绕序（默认自动判定） |
@@ -28,17 +30,17 @@ python tools/qa/check_vrm.py "model.vrm"
 | `--no-spring` / `--no-spring-skirt` | 不转物理 / 跳过裙摆类（`skirt`）物理链（飘带、头发、袖子等照常转换） |
 | `--spring-stiffness k` | SpringBone 硬度整体倍率，默认 1.0 |
 | `--spring-gravity g` / `--spring-gravity-skirt g` | 覆盖头发等 / 裙摆的重力（默认沿用规则配置） |
-| `--rules PATH` | 额外加载的自定义规则 JSON 文件或目录（可多次指定，见 [自定义规则](rules.md)） |
+| `--rules PATH` | 额外加载的自定义规则 JSON 文件或目录（见 [自定义规则](rules.md)） |
 | `--no-auto-spring` | 模型没有物理刚体时不自动补 |
 | `--no-spring-center` | 不以模型根节点为 SpringBone center |
 | `--no-combo-expr` | 情绪预设不组合眉 / 眼 / 嘴，每个预设只对应一个表情 |
 | `--no-gaze` | 不补视线表情 |
 | `--no-extra-expr` | 不补 hideHighlight / tongue 表情 |
 | `--dense-morphs` / `--max-morphs N` | 表情用密集存储 / 只导出前 N 个（0 = 不导出） |
-| `--tex-max N` / `--tex-jpeg` | 贴图最大边长 / 不透明贴图存 JPEG（需要 Pillow） |
+| `--tex-max N` / `--tex-jpeg` | 贴图最大边长 / 不透明贴图存 JPEG |
 | `--title` / `--author` | 写进 VRM meta |
 
-在 Python 里调用：`pmx2vrm.convert(pmx_path, vrm_path, spec="1.0", ...)`，参数和上表对应，返回统计信息。
+Rust 代码里调用 `vrmify_core::pmx2vrm::convert`，参数结构和上表对应。
 
 ## 坐标系
 
@@ -138,7 +140,7 @@ MMD 标准骨名对应 VRM humanoid：下半身 → hips、上半身 → spine�
 - **情绪预设组合**：happy / angry / sad / relaxed / surprised 像 VRoid 一样组合眉、眼、嘴三个部位，例如
   angry = 怒り + ｷﾘｯ + 口角下げ。权重按 VRoid 的预设偏含蓄，方便和眨眼、口型叠加。至少两个部位找到才组合，
   原来单个对应的表情保留为自定义表情。同名重复表情优先选取面板匹配且位移幅值更大的一项；候选词典和权重存于
-  [convert/rules/default.json](../convert/rules/default.json)（可通过 [自定义规则](rules.md) 增量扩展）；
+[crates/vrmify-rules/src/default.json](../crates/vrmify-rules/src/default.json)（可通过 [自定义规则](rules.md) 增量扩展）；
   只有 ARKit 表情的模型用 ARKit 的组合。happy / relaxed（笑眼）设 `overrideBlink: blend`，笑眼时不再叠加眨眼。
 - **退路**：名字对应不上时，眨眼用 ARKit 的 eyeBlinkLeft + eyeBlinkRight 或左右单眼合起来，口型用 ARKit 的
   jawOpen、mouthPucker 等。

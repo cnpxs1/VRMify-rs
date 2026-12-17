@@ -4,7 +4,7 @@ __pycache__/
 .venv/
 venv/
 
-# Packaging (python tools/build_release.py)
+# Packaging artifacts
 build/
 dist/
 
@@ -14,8 +14,7 @@ vrm/
 vrm_new/
 ref/
 
-# QA: regression baselines (derived from local models), Node dependencies, downloaded VRM schemas
-tests/.golden/
+# QA: Node dependencies and downloaded VRM schemas
 # pnpm / Node 依赖（工作区根目录与各子包）
 node_modules/
 tools/qa/.schema-cache/

@@ -1,4 +1,4 @@
-// VRMify UI entry. Talks to ui/server.py over HTTP (same API in the pywebview window and a browser).
+// VRMify UI entry. Talks to the local Rust HTTP server (vrmify-server) in the Tauri window or a browser.
 //   core.js     shared state, i18n, api
 //   files.js    file list          options.js  conversion settings
 //   run.js      run bar + log      preview.js  3D preview, toolbar, side column
@@ -31,7 +31,7 @@ function applyLang() {
   renderRulesModal();
 }
 setOnOptsChange(syncPreviewStale);
-// why the app runs in the browser instead of its own window (ui/app.py), with what still works there
+// why the app runs in the browser instead of its own window (vrmify-desktop), with what still works there
 function renderModeNote() {
   const n = S.modeNote, box = $('modeNote');
   box.hidden = S.native || !n;

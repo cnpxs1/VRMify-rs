@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """定位原版 Python oracle 工作区。
 
-优先读环境变量 VRMIFY_ORACLE；否则依次找仓库同级的 VRMify-oracle、
-仓库内的 oracle/、以及 dev 工作区自身（兼容尚未拆分 oracle 时）。
+优先读环境变量 VRMIFY_ORACLE；否则依次找仓库同级的 VRMify-oracle、仓库内的 oracle/。
 找到后把 oracle 根目录插进 sys.path，对照脚本即可照常 import formats / convert。
 """
 from __future__ import annotations
@@ -17,7 +16,7 @@ def find_oracle_root(dev_root: Path) -> Path:
     env = os.environ.get("VRMIFY_ORACLE")
     if env:
         candidates.append(Path(env))
-    candidates.extend([dev_root.parent / "VRMify-oracle", dev_root / "oracle", dev_root])
+    candidates.extend([dev_root.parent / "VRMify-oracle", dev_root / "oracle"])
     for candidate in candidates:
         try:
             root = candidate.resolve()

@@ -3,7 +3,7 @@ import { STRINGS } from './i18n.js';
 
 export const $ = (id) => document.getElementById(id);
 
-// App state mirrored from ui/server.py (/api/state + events), plus UI-only bits.
+// App state mirrored from vrmify-server (/api/state + events), plus UI-only bits.
 export const S = {
   files: [], opts: {}, lang: 'zh_CN', busy: false, seq: 0, native: false, features: {}, appOut: '',
   current: null,        // file id shown in the preview
@@ -28,7 +28,7 @@ export const tBoth = (key, args) => ({ zh: tLang('zh_CN', key, args), en: tLang(
 export const presetLabel = (p) => ((STRINGS[S.lang] || STRINGS.zh_CN).preset || {})[p] || p;
 
 // Text from the server comes in Chinese, with an English version next to it when there is one
-// (log lines, conversion errors: convert/logtext.py)
+// (log lines, conversion errors: crates/vrmify-core/src/logtext.rs)
 export const pick = (zh, en) => (S.lang === 'en' && en) || zh;
 // an error from the server: a few fixed codes have their own strings, the rest come as zh + English version
 const ERR = { 'no such file': 'errNoFile', 'not previewable': 'errNoPreview', 'file not found': 'errNotFound' };

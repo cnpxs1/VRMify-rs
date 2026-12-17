@@ -1,6 +1,6 @@
 # 自定义转换规则（进阶）
 
-VRMify 内置了覆盖主流 MMD / 二游官模与社区模型命名习惯的默认规则（[convert/rules/default.json](../convert/rules/default.json)），绝大多数模型直接转换即可，**不需要写任何规则文件**。
+VRMify 内置了覆盖主流 MMD / 二游官模与社区模型命名习惯的默认规则（[default.json](../crates/vrmify-rules/src/default.json)），绝大多数模型直接转换即可，**不需要写任何规则文件**。
 
 当你有一批使用特殊命名规范的模型，或者希望批量统一调整骨骼映射、表情词典、材质裁剪、7 类物理手感与护栏阈值时，可以通过纯 JSON 规则文件做**增量覆盖**。
 
@@ -27,16 +27,16 @@ VRMify 内置了覆盖主流 MMD / 二游官模与社区模型命名习惯的默
 
 ### 命令行
 ```bash
-# 加载单个规则文件或整个规则目录（可多次指定，按顺序叠加在内置默认规则之上）
-python convert/pmx2vrm.py "model.pmx" -o "model.vrm" --rules my_rules.json
-python convert/pmx2vrm.py "model.pmx" -o "model.vrm" --rules ./my_rules_dir/
+# 加载单个规则文件或整个规则目录（叠加在内置默认规则之上）
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --rules my_rules.json
+cargo run -p vrmify-cli -- convert "model.pmx" -o "model.vrm" --rules ./my_rules_dir/
 ```
 
 ---
 
 ## 二、加载顺序、合并语义与容错
 
-1. **三层叠加顺序**：`convert/rules/default.json`（内置只读基线）→ 规则目录 `*.json`（按文件名升序，跳过已停用项）→ CLI `--rules` / Python API `rules=`。
+1. **三层叠加顺序**：编译进程序的 `crates/vrmify-rules/src/default.json`（内置只读基线）→ 规则目录 `*.json`（按文件名升序，跳过已停用项）→ CLI `--rules`。
 2. **增量合并语义**（只需写你想改动的键，**不要复制整份 `default.json`**）：
    - **开放词典**（骨名映射、表情预设映射、`combos`、`physics.classify`、`physics.autophys`）：递归合并；将某个键设为 `null` 表示**删除**内置条目。
    - **定型结构体可空开关**（`materials.outline_width_mm`、`physics.policies.<类别>.omega_max` 及 `physics.guards` 中允许关闭的护栏阈值）：设为 `null` 表示**显式关闭/沿用模型原值**，不会回退到默认非空值。
@@ -67,7 +67,7 @@ python convert/pmx2vrm.py "model.pmx" -o "model.vrm" --rules ./my_rules_dir/
 
 ## 四、四个可配置区块速查
 
-完整基线键值请直接参考 [convert/rules/default.json](../convert/rules/default.json)。
+完整基线键值请直接参考 [default.json](../crates/vrmify-rules/src/default.json)。
 
 ### 1. `bones`（骨骼映射与非人形骨改挂）
 - `mmd_to_vrm`：PMX 主骨名 → VRM humanoid 槽位字典；

@@ -32,8 +32,39 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn oracle_root() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("VRMIFY_ORACLE") {
+        let p = PathBuf::from(p);
+        if p.join("formats").join("pmxio.py").is_file()
+            && p.join("convert").join("vrmconv").is_dir()
+        {
+            return Some(p);
+        }
+    }
+    let root = repo_root();
+    let mut candidates = Vec::new();
+    if let Some(parent) = root.parent() {
+        candidates.push(parent.join("VRMify-oracle"));
+    }
+    candidates.push(root.join("oracle"));
+    candidates.into_iter().find(|p| {
+        p.join("formats").join("pmxio.py").is_file() && p.join("convert").join("vrmconv").is_dir()
+    })
+}
+
+fn oracle_pythonpath(oracle: &Path) -> std::ffi::OsString {
+    let mut parts = vec![oracle.to_path_buf(), oracle.join("tests")];
+    if let Some(old) = std::env::var_os("PYTHONPATH") {
+        parts.extend(std::env::split_paths(&old));
+    }
+    std::env::join_paths(parts).unwrap_or_default()
+}
+
 /// 判断 `py -3` 是否可运行（不可用则跳过依赖 Python oracle 的测试）。
 fn python_available() -> bool {
+    if oracle_root().is_none() {
+        return false;
+    }
     Command::new("py")
         .args(["-3", "--version"])
         .output()
@@ -319,6 +350,10 @@ with open(out_json, "w", encoding="utf-8") as f:
         .args(["-3", "-c", script])
         .arg(&py_glb)
         .arg(&sidecar)
+        .env(
+            "PYTHONPATH",
+            oracle_pythonpath(&oracle_root().expect("缺少 Python oracle 工作区")),
+        )
         .current_dir(&root)
         .output()
         .expect("启动 Python oracle 失败");
@@ -503,6 +538,10 @@ print(json.dumps({k: len(v) for k, v in g.items() if isinstance(v, list)}, ensur
         .args(["-3", "-c", script])
         .arg(&baseline)
         .arg(&rust_json)
+        .env(
+            "PYTHONPATH",
+            oracle_pythonpath(&oracle_root().expect("缺少 Python oracle 工作区")),
+        )
         .current_dir(&root)
         .output()
         .expect("启动 Python oracle 失败");

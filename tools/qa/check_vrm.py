@@ -27,11 +27,15 @@ import struct
 import sys
 import urllib.request
 from collections import Counter
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-if __name__ == "__main__" and ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+# dev 工作区已不再包含 Python 实现；这个开发检查工具复用独立 oracle 工作区的读取器。
+sys.path.insert(0, os.path.join(ROOT, "tools", "rust_parity"))
+from oracle_root import find_oracle_root  # noqa: E402
+
+sys.path.insert(0, str(find_oracle_root(Path(ROOT))))
 from formats import vrmio  # noqa: E402
 from convert.vrmconv.humanoid import _vrm_anchor  # noqa: E402
 

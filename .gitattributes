@@ -1,3 +1,2 @@
 # Vendored third-party files: keep byte-for-byte
 ui/viewer/vendor/** -text
-*.bat text eol=crlf

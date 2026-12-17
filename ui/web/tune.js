@@ -1,4 +1,4 @@
-// Tune panel: per-model adjustments written into the converted VRM (convert/vrm_edit.py) — name, thumbnail,
+// Tune panel: per-model adjustments written into the converted VRM (vrmify-core/src/vrm_edit.rs) — name, thumbnail,
 // which expression drives each VRM preset and how strong, gaze range, SpringBone multipliers.
 // Physics changes preview live; everything else is written on "Save" — or by itself before converting and when
 // switching to another file, so edits aren't lost when "Save" is forgotten.
