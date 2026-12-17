@@ -1853,7 +1853,11 @@ fn decode_rgba_like_pillow(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 /// 对应 Python `decode_rgba(data, max_pixels=4 << 20)`：装过 Pillow 时直接解码，
 /// 解不开或没有 `image` 支持的格式时回退到纯 PNG 路径（BMP / TGA / DDS 先转 PNG）；
 /// 像素总数超过 `max_pixels` 时返回 `None`。每行是 `Vec<[u8; 4]>`，行序自上而下。
-pub fn decode_rgba(data: &[u8], max_pixels: usize) -> Option<(u32, u32, Vec<Vec<Rgba>>)> {
+/// 贴图字节 → `(宽, 高, flat RGBA)`（每像素连续 4 字节），不再构造 `Vec<Vec<Rgba>>`。
+///
+/// 与 [`decode_rgba`] 使用完全相同的解码路径与像素上限；供只需要 alpha 统计/网格的
+/// 调用方复用像素，避免行列表的额外分配。
+pub fn decode_rgba_flat(data: &[u8], max_pixels: usize) -> Option<(u32, u32, Vec<u8>)> {
     if data.is_empty() {
         return None;
     }
@@ -1867,6 +1871,11 @@ pub fn decode_rgba(data: &[u8], max_pixels: usize) -> Option<(u32, u32, Vec<Vec<
     if w == 0 || h == 0 || (w as u64).saturating_mul(h as u64) > max_pixels as u64 {
         return None;
     }
+    Some((w, h, flat))
+}
+
+pub fn decode_rgba(data: &[u8], max_pixels: usize) -> Option<(u32, u32, Vec<Vec<Rgba>>)> {
+    let (w, h, flat) = decode_rgba_flat(data, max_pixels)?;
     let pixels: Vec<Rgba> = flat
         .chunks_exact(4)
         .map(|p| [p[0], p[1], p[2], p[3]])

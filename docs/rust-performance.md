@@ -134,3 +134,24 @@ cargo run --release -p vrmify-core --example tex_bench -- <图片...>
 后续若要把内存降回去：给 `vrmio` 增加直接返回 flat RGBA 的解码函数，`materials::
 load` 用 flat 数据算 alpha 统计与网格，省掉 `Vec<Vec<[u8;4]>>` 的额外分配；
 或按贴图像素大小限制并行度 / 在大图时把 `threads` 降到 2。
+
+## 第二轮：降低内存而保持速度
+
+已实现：
+
+3. **flat RGBA**：`vrmio::decode_rgba_flat` 返回连续的 `Vec<u8>`（每像素 4 字节），
+   `materials::load` 直接用它算 alpha 统计与网格，不再构造 `Vec<Vec<[u8;4]>>`。
+   `decode_rgba` 保留原 API，内部改为调用 flat 再分行。
+4. **不重复存一份贴图字节**：`LoadedTexture.slim` 改成 `Option<(Vec<u8>, String)>`；
+   优化器未激活（默认 tex_max=0、tex_jpeg=false）时不再 `data.clone()`。启用瘦身时行为不变。
+
+第二轮结果（同一基准脚本）：
+
+- 昔涟5：`tex_prefetch` **244 → 169 ms**（相对最初 787 ms 共 4.7×）；
+  阶段合计 **682 → ~539 ms**。
+- `perf_bench.py`：Rust 14 次合计 **5.99 → 5.76 s**；同轮 Python 15.71 s，整体 **≈2.7×**
+  （VRM1 2.74×、VRM0 2.71×）。
+- 内存回到 Python 同量级：Rust 中位 RSS **203 → 149/144 MB**（Python 135/140 MB）；
+  昔涟5 峰值 **315 → 228 MB**（Python 约 247 MB）。相比第一轮优化，峰值降低约 28%。
+- 回归：7 个模型 × 2 规格仍 **14/14 语义一致**；`check_materials.py` 7/7；
+  `cargo test --workspace` 全部通过。

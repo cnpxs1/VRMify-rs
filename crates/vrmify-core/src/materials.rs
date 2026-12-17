@@ -379,24 +379,22 @@ pub fn alpha_grid(data: &[u8]) -> Option<AlphaGrid> {
     if data.is_empty() {
         return None;
     }
-    let (w, h, rows) = vrmio::decode_rgba(data, usize::MAX)?;
-    alpha_grid_rows(w, h, &rows)
+    let (w, h, flat) = vrmio::decode_rgba_flat(data, usize::MAX)?;
+    alpha_grid_flat(w, h, &flat)
 }
 
-/// 从已解码的 RGBA 行构造 alpha 网格；`load` 已拿到像素时直接复用，避免再解码一次。
-fn alpha_grid_rows(w: u32, h: u32, rows: &[Vec<[u8; 4]>]) -> Option<AlphaGrid> {
+/// 从已解码的 flat RGBA 构造 alpha 网格；`load` 已拿到像素时直接复用，避免再解码一次。
+fn alpha_grid_flat(w: u32, h: u32, flat: &[u8]) -> Option<AlphaGrid> {
     if w == 0 || h == 0 {
         return None;
     }
     let mut alpha = Vec::with_capacity((w as usize) * (h as usize));
     let mut has_transparent = false;
-    for row in rows {
-        for p in row {
-            if p[3] != 255 {
-                has_transparent = true;
-            }
-            alpha.push(p[3]);
+    for p in flat.chunks_exact(4) {
+        if p[3] != 255 {
+            has_transparent = true;
         }
+        alpha.push(p[3]);
     }
     if !has_transparent || alpha.len() != (w as usize) * (h as usize) {
         return None;
@@ -1319,7 +1317,7 @@ struct LoadedTexture {
     data: Vec<u8>,
     mime: String,
     alpha: Option<AlphaStats>,
-    slim: (Vec<u8>, String),
+    slim: Option<(Vec<u8>, String)>,
     grid: Option<AlphaGrid>,
 }
 
@@ -1608,10 +1606,11 @@ impl<'a> MaterialBuilder<'a> {
             let (d, m) = imgio::strip_alpha_bytes(&data, &mime);
             data = d;
             mime = m;
-            let slim = match self.tex_opt.as_ref() {
-                Some(o) => o.process(&data, &mime),
-                None => (data.clone(), mime.clone()),
-            };
+            let slim = self
+                .tex_opt
+                .as_ref()
+                .filter(|o| o.active())
+                .map(|o| o.process(&data, &mime));
             return Some(LoadedTexture {
                 data,
                 mime,
@@ -1641,32 +1640,30 @@ impl<'a> MaterialBuilder<'a> {
         let mut slim: Option<(Vec<u8>, String)> = None;
         let mut t_alpha = 0.0f64;
         let mut t_grid = 0.0f64;
-        // 透明 PNG 只解码一次：alpha 统计与 alpha 网格复用同一份 RGBA。
-        let mut decoded_rgba: Option<(u32, u32, Vec<Vec<[u8; 4]>>)> = None;
+        // 透明 PNG 只解码一次：alpha 统计与 alpha 网格复用同一份 flat RGBA 像素。
+        let mut decoded_rgba: Option<(u32, u32, Vec<u8>)> = None;
         if need_alpha {
             let ta = std::time::Instant::now();
             // PNG IHDR 的颜色类型在偏移 25：4=灰度+alpha，6=RGBA（必定有 alpha 通道）。
             // 其它颜色类型（RGB、无 alpha 的调色板等）仍走原函数，保持与 Python 一致。
             let color_type = data.get(25).copied().unwrap_or(0);
             if matches!(color_type, 4 | 6) {
-                if let Some((w, h, rows)) = vrmio::decode_rgba(&data, usize::MAX) {
+                if let Some((w, h, flat)) = vrmio::decode_rgba_flat(&data, usize::MAX) {
                     let mut n = 0u64;
                     let mut trans = 0u64;
                     let mut mid = 0u64;
-                    for row in &rows {
-                        for px in row {
-                            n += 1;
-                            let a = px[3];
-                            if a < 250 {
-                                trans += 1;
-                                if a > 10 && a < 245 {
-                                    mid += 1;
-                                }
+                    for px in flat.chunks_exact(4) {
+                        n += 1;
+                        let a = px[3];
+                        if a < 250 {
+                            trans += 1;
+                            if a > 10 && a < 245 {
+                                mid += 1;
                             }
                         }
                     }
                     alpha = Some((n, trans, mid));
-                    decoded_rgba = Some((w, h, rows));
+                    decoded_rgba = Some((w, h, flat));
                 } else {
                     alpha = vrmio::png_alpha_stats(&data);
                 }
@@ -1680,7 +1677,7 @@ impl<'a> MaterialBuilder<'a> {
         if transparent(alpha) {
             let tg = std::time::Instant::now();
             grid = match &decoded_rgba {
-                Some((w, h, rows)) => alpha_grid_rows(*w, *h, rows),
+                Some((w, h, flat)) => alpha_grid_flat(*w, *h, flat),
                 None => alpha_grid(&data),
             };
             t_grid = tg.elapsed().as_secs_f64() * 1000.0;
@@ -1695,7 +1692,6 @@ impl<'a> MaterialBuilder<'a> {
                 slim = Some(o.process(&data, &mime));
             }
         }
-        let slim = slim.unwrap_or_else(|| (data.clone(), mime.clone()));
         if prof {
             eprintln!(
                 "PROFILE_TEX\t{}\t{}\tread={:.1}\talpha={:.1}\tgrid={:.1}\ttotal={:.1}",
@@ -1859,10 +1855,10 @@ impl<'a> MaterialBuilder<'a> {
         if let Some(g) = grid {
             self.tex_grid.insert(idx, g);
         }
-        let (data, mime) = if let Some(opt) = self.tex_opt.as_deref_mut() {
-            opt.account(&data, slim)
-        } else {
-            (data, mime)
+        // 没有瘦身结果（优化器未激活）时直接用原图，不再复制一份字节。
+        let (data, mime) = match (self.tex_opt.as_deref_mut(), slim) {
+            (Some(opt), Some(s)) => opt.account(&data, s),
+            _ => (data, mime),
         };
         let image = self.gb.add_image(data.as_slice(), &mime);
         let ti = self.gb.add_texture(image) as i32;
