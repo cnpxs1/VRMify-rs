@@ -6,7 +6,7 @@
 
 用 three.js + three-vrm 在 Node 里无界面地跑物理（和 UniVRM 同一套 SpringBone 规则），
 每个文件一个进程并行。只测带 VRMC_springBone 的人形模型（占位骨补出来的道具跳过）。
-第一次用要先装依赖：  cd tools/qa/harness && npm install
+第一次用要先装依赖（在仓库根目录）：  pnpm install
 
 指标（越小越稳；参考范围来自 VRoid / VRM 官方示例模型在同样动作下的实测）：
   静止偏移  站着不动 2 秒后弹簧末端离绑定姿势的最大距离。正常 < 5 cm
@@ -141,7 +141,7 @@ def main(argv=None):
     if not shutil.which("node"):
         sys.exit("需要 Node.js（https://nodejs.org）")
     if not os.path.isdir(os.path.join(HARNESS, "node_modules", "@pixiv", "three-vrm")):
-        sys.exit("先安装依赖：cd %s && npm install" % HARNESS)
+        sys.exit("先安装依赖：在仓库根目录运行 pnpm install")
     files = list(iter_files(a.paths))
     todo = [f for f in files if testable(f)]
     if len(todo) < len(files):

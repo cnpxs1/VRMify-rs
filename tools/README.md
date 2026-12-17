@@ -31,7 +31,7 @@ UniVRM 对不合规数据很少容错——比如材质颜色绑定少一个分�
 ## 动态测试 `qa/dynamics.py`
 
 ```bash
-cd tools/qa/harness && npm install        # 第一次
+pnpm install                              # 第一次，在仓库根目录装前端与 QA 的依赖
 python tools/qa/dynamics.py vrm/有SpringBone -j 4
 python tools/qa/dynamics.py a.vrm --fps 30 --jitter 0.3 --motions idle,walk_real,run,leg_raise
 ```

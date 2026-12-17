@@ -1,0 +1,14 @@
+{
+  "name": "vrmify-viewer-vendor",
+  "private": true,
+  "description": "VRMify 离线预览的 three.js / three-vrm 版本与 vendor 同步",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "sync": "node sync_vendor.mjs",
+    "check": "node sync_vendor.mjs --check"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "3.5.5",
+    "three": "0.169.0"
+  }
+}

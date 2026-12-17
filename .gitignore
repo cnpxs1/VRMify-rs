@@ -16,7 +16,8 @@ ref/
 
 # QA: regression baselines (derived from local models), Node dependencies, downloaded VRM schemas
 tests/.golden/
-tools/qa/harness/node_modules/
+# pnpm / Node 依赖（工作区根目录与各子包）
+node_modules/
 tools/qa/.schema-cache/
 
 # UI settings and per-model tuning (per machine)
@@ -37,4 +38,3 @@ edits/
 
 # Rust 构建产物
 /target/
-

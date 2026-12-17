@@ -1,0 +1,12 @@
+{
+  "name": "vrmify",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "vendor:sync": "pnpm --dir ui/viewer run sync",
+    "vendor:check": "pnpm --dir ui/viewer run check"
+  }
+}

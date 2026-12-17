@@ -5,4 +5,7 @@
 | three.js（`three.module.min.js`，`addons/` 下的 GLTFLoader、BufferGeometryUtils、OrbitControls） | 0.169.0 | MIT（`three/LICENSE`） | npm `three` |
 | @pixiv/three-vrm（`three-vrm.module.min.js`） | 3.5.5 | MIT（`three-vrm/LICENSE`） | npm `@pixiv/three-vrm` |
 
-升级时和 `tools/qa/harness/package.json` 保持同一版本，预览和动态测试才是同一套物理。
+依赖由仓库根目录的 pnpm workspace 管理：`ui/viewer/package.json` 固定预览用的版本，
+`tools/qa/harness/package.json` 用同一组版本跑动态测试。首次运行 `pnpm install`，
+改版本后运行 `pnpm run vendor:sync` 更新这里的文件；`pnpm run vendor:check` 会逐个
+比对 vendor 与 `node_modules` 是否一致。升级时两个 package.json 必须保持同一版本。
