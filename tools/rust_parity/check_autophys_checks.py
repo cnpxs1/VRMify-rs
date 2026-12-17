@@ -23,7 +23,11 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from oracle_root import find_oracle_root  # noqa: E402
+
+ORACLE = find_oracle_root(ROOT)
+sys.path.insert(0, str(ORACLE))
 
 from convert import rules as rules_mod  # noqa: E402
 from convert.vrmconv import autophys, checks, mesh, skeleton  # noqa: E402
