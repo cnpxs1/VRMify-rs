@@ -17,4 +17,4 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp", 
 # 纯 PNG 回退路径与编码需要与 Python zlib 兼容的压缩 / 解压。
 flate2 = "1"
 # uemodel 的 ZSTD 压缩体（与 Python 版 uemodelio 的 zstandard 对应）。
-zstd = "0.13"
+zstd = "0.14"

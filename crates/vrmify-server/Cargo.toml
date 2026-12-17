@@ -19,7 +19,7 @@ serde_json.workspace = true
 axum = { version = "0.8", features = ["http1", "tokio", "query"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "fs", "signal"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-rfd = "0.15"
+rfd = "0.18"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
