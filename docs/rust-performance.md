@@ -204,3 +204,19 @@ threads=4 约 1.0 s。Rust 用 1 线程已经约 1.0 s，如果把服务端也�
 预计预读可降到 ~170 ms、总时间约 0.5 s。此处需要改 `backend.rs:1686` 的调用
 （`PreviewOptions { threads: vrmify_core::parallel::threads(), ..Default::default() }`），
 当前只测了尚未改。
+
+### 实测 HTTP 预览与 dev/release 差异
+
+同一台机器、昔涟5、`target=vrm`，从 `POST /api/preview` 到拿到可用 URL：
+
+| 服务端二进制 | 就绪耗时 | 下载 25.7 MB VRM |
+|---|---:|---:|
+| release `vrmify-serve.exe` | **0.785 s** | 0.073 s |
+| debug `vrmify-serve.exe` | **6.936 s** | 0.085 s |
+
+同轮直接 CLI 转换：release ~0.98 s，debug ~6.83 s（另有首次 10.9 s 的冷启动）。
+当前运行的 Tauri 桌面进程是 `target/debug/vrmify-desktop.exe`（debug 构建），
+因此实际 UI 预览 >2 s 是 debug 未优化导致的，不是 release 的优化失效。
+要用真实性能需构建/运行 release：`cargo build --release -p vrmify-desktop`
+（本轮之前还没有生成 release 的 Tauri 可执行文件）；以 release 服务端实测为
+0.785 s 就绪 + 0.073 s 下载，WebView 解析/首帧渲染尚未单独计时。
