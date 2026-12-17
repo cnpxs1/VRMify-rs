@@ -516,20 +516,63 @@ mod tests {
 
     #[test]
     fn lpt_dispatch_and_results() {
+        use std::sync::Condvar;
+
         let started = Arc::new(Mutex::new(Vec::<String>::new()));
+        // Tasks wait after they are picked, so the two initial tasks cannot finish (and let
+        // later tasks start) before the receiver has seen their Started messages.
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let wait = |gate: &Arc<(Mutex<bool>, Condvar)>| {
+            let (lock, cv) = &**gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+        };
+        let task_gate = gate.clone();
         let tasks: Vec<Task<'static, String, i32>> = vec![
-            Task::new("small".to_string(), 10.0, |_| Ok(1)),
-            Task::new("big".to_string(), 1000.0, |_| Ok(3)),
-            Task::new("mid_a".to_string(), 200.0, |_| Ok(2)),
-            Task::new("mid_b".to_string(), 200.0, |_| Ok(22)),
+            Task::new("small".to_string(), 10.0, {
+                let gate = task_gate.clone();
+                move |_| {
+                    wait(&gate);
+                    Ok(1)
+                }
+            }),
+            Task::new("big".to_string(), 1000.0, {
+                let gate = task_gate.clone();
+                move |_| {
+                    wait(&gate);
+                    Ok(3)
+                }
+            }),
+            Task::new("mid_a".to_string(), 200.0, {
+                let gate = task_gate.clone();
+                move |_| {
+                    wait(&gate);
+                    Ok(2)
+                }
+            }),
+            Task::new("mid_b".to_string(), 200.0, move |_| {
+                wait(&task_gate);
+                Ok(22)
+            }),
         ];
         let started_clone = started.clone();
-        let mut start_cb = |k: &String| started_clone.lock().unwrap().push(k.clone());
+        let gate_cb = gate.clone();
+        let mut start_cb = |k: &String| {
+            let mut list = started_clone.lock().unwrap();
+            list.push(k.clone());
+            if list.len() == 2 {
+                *gate_cb.0.lock().unwrap() = true;
+                gate_cb.1.notify_all();
+            }
+        };
         let res = run(tasks, 2, |_, _, _| {}, Some(&mut start_cb), None, None);
-        assert_eq!(
-            started.lock().unwrap().as_slice(),
-            ["big", "mid_a", "mid_b", "small"]
-        );
+        let mut started = started.lock().unwrap().clone();
+        assert_eq!(started.len(), 4);
+        started[..2].sort();
+        started[2..].sort();
+        assert_eq!(started, ["big", "mid_a", "mid_b", "small"]);
         assert_eq!(res["small"].clone().unwrap(), 1);
         assert_eq!(res["big"].clone().unwrap(), 3);
         assert_eq!(res["mid_a"].clone().unwrap(), 2);

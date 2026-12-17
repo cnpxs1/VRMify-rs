@@ -26,6 +26,8 @@ pub const VERSION: &str = "1.1.0";
 
 /// 单份运行日志上限（超过后轮转到 `.1`）。
 const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// 浏览器模式单文件上传默认上限（4 GiB）；桌面原生模式不走上传。
+pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// 每个文件最多保留几份临时预览 VRM。
 const PREVIEW_KEEP: usize = 3;
 /// 小于这个大小的模型不单独开并行（与 `pipeline::SMALL_MODEL` 一致，展示成员时用）。
@@ -43,8 +45,12 @@ pub struct BackendConfig {
     pub data_dir: PathBuf,
     /// 是否在界面上显示规则管理的入口（命令行参数传进来）。
     pub rules_ui: bool,
+    /// 是否由桌面窗口托管（原生对话框 / 原生路径拖放，不走浏览器上传）。
+    pub native: bool,
     /// 浏览器模式上传文件的落盘目录；不传时用系统临时目录下的 `vrmify_uploads`。
     pub uploads_dir: Option<PathBuf>,
+    /// 浏览器模式单文件上传上限（字节）。
+    pub max_upload_bytes: u64,
 }
 
 /// 一份临时预览 VRM 的缓存项。
@@ -139,6 +145,10 @@ pub struct Backend {
     pub tmp_dir: PathBuf,
     /// 浏览器模式上传目录。
     pub uploads_dir: PathBuf,
+    /// 是否处于桌面原生模式。
+    pub native: bool,
+    /// 浏览器模式单文件上传上限（字节）。
+    pub max_upload_bytes: u64,
     settings_path: PathBuf,
     edits_path: PathBuf,
     edits_dir: PathBuf,
@@ -446,6 +456,8 @@ impl Backend {
             viewer_dir,
             tmp_dir,
             uploads_dir,
+            native: cfg.native,
+            max_upload_bytes: cfg.max_upload_bytes,
             settings_path,
             edits_path,
             edits_dir,
@@ -882,9 +894,13 @@ impl Backend {
             "seq": last_seq,
             "logs": g.logs,
             "log_file": self.log_file_path().to_string_lossy(),
-            "native": false,
+            "native": self.native,
             "version": VERSION,
-            "features": {"pillow": true, "auto_jobs": vrmify_core::parallel::auto_jobs()},
+            "features": {
+                "pillow": true,
+                "auto_jobs": vrmify_core::parallel::auto_jobs(),
+                "max_upload_bytes": self.max_upload_bytes,
+            },
             "rules": rules,
             "app_out": self.app_out.to_string_lossy(),
             "mode_note": Value::Null,
@@ -3172,41 +3188,38 @@ fn home_dir() -> PathBuf {
 // ================================================================ 上传 / 对话框 / 日志 ==
 
 impl Backend {
-    /// `/api/upload`：浏览器模式上传一个文件（请求体就是内容）。存到 UPLOADS/<key 的哈希>/<相对路径>。
-    pub fn upload(&self, key: &str, rel: &str, body: &[u8]) -> Value {
+    /// 准备一次流式上传：返回最终路径和本请求独有的临时 `.part` 路径。
+    pub(crate) fn prepare_upload(&self, key: &str, rel: &str) -> Result<UploadSlot, String> {
         let parts = util::safe_parts(rel);
         if parts.is_empty() || key.is_empty() {
-            return json!({"error": "bad path"});
+            return Err("bad path".to_string());
         }
         let mut dest = self.uploads_dir.join(util::hash_hex(key, 12));
         for p in &parts {
             dest.push(p);
         }
-        if dest.is_file()
-            && fs::metadata(&dest)
-                .map(|m| m.len() == body.len() as u64)
-                .unwrap_or(false)
-        {
-            return json!({"ok": true});
-        }
         if let Some(parent) = dest.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                return json!({"error": e.to_string()});
-            }
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut os = dest.as_os_str().to_os_string();
-        os.push(".part");
-        let tmp = PathBuf::from(os);
-        let written = fs::write(&tmp, body).and_then(|_| {
-            let _ = fs::remove_file(&dest);
-            fs::rename(&tmp, &dest)
-        });
-        match written {
-            Ok(_) => json!({"ok": true}),
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                json!({"error": e.to_string()})
-            }
+        os.push(format!(".part-{}", util::random_hex(6)));
+        Ok(UploadSlot {
+            dest,
+            part: PathBuf::from(os),
+        })
+    }
+
+    /// 上传内容已经完整写入 `.part`，原子替换成最终文件。
+    pub(crate) fn commit_upload(&self, slot: &UploadSlot) -> Result<(), String> {
+        if let Err(first) = fs::rename(&slot.part, &slot.dest) {
+            // Windows 的 rename 不能覆盖已有文件；Unix 通常第一次就成功。
+            let _ = fs::remove_file(&slot.dest);
+            fs::rename(&slot.part, &slot.dest).map_err(|second| {
+                let _ = fs::remove_file(&slot.part);
+                format!("{first}; {second}")
+            })
+        } else {
+            Ok(())
         }
     }
 
@@ -3383,8 +3396,20 @@ impl Backend {
 
     /// 退出时清掉本次会话的临时目录（预览和解压缓存）。
     pub fn close(&self) {
+        // 让正在转换的任务在当前文件结束后停下，尽量不在文件仍被写入时删目录。
+        self.stop();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while self.lock().busy && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = fs::remove_dir_all(&self.tmp_dir);
     }
+}
+
+/// 浏览器上传的落盘位置：先写本请求独占的临时文件，完成后再换名。
+pub(crate) struct UploadSlot {
+    pub(crate) dest: PathBuf,
+    pub(crate) part: PathBuf,
 }
 
 #[cfg(test)]

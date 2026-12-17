@@ -8,14 +8,19 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 
 use crate::backend::{reveal, Backend};
 use crate::util;
+
+/// 非上传接口（JSON / data URL）的单请求体上限，避免无界读入内存。
+const JSON_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// 构造完整的 axum 路由（带共享的 Backend 状态）。
 pub fn router(backend: Arc<Backend>) -> Router {
@@ -52,7 +57,8 @@ pub fn router(backend: Arc<Backend>) -> Router {
         .route("/api/logs/client", post(api_logs_client))
         .route("/api/logs/open", post(api_logs_open))
         .fallback(static_handler)
-        .layer(DefaultBodyLimit::disable())
+        // upload 用原始 Body 流式落盘，不受这个限制；其余 JSON 请求仍设上限。
+        .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT))
         .with_state(backend)
 }
 
@@ -95,6 +101,18 @@ fn bad_json() -> Response {
 
 fn ok(v: Value) -> Response {
     Json(v).into_response()
+}
+
+fn json_error(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({"error": error}))).into_response()
+}
+
+fn upload_too_large(limit: u64) -> Response {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(json!({"error": "upload_too_large", "limit": limit})),
+    )
+        .into_response()
 }
 
 fn not_found() -> Response {
@@ -218,14 +236,93 @@ async fn api_add(State(b): State<Arc<Backend>>, body: Bytes) -> Response {
 async fn api_upload(
     State(b): State<Arc<Backend>>,
     Query(q): Query<HashMap<String, String>>,
-    body: Bytes,
+    headers: HeaderMap,
+    body: Body,
 ) -> Response {
+    if b.native {
+        return json_error(StatusCode::FORBIDDEN, "native_mode");
+    }
     let key = q.get("key").cloned().unwrap_or_default();
     let rel = q.get("path").cloned().unwrap_or_default();
-    ok(b.upload(&key, &rel, &body))
+    let limit = b.max_upload_bytes;
+    if let Some(declared) = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        if declared > limit {
+            return upload_too_large(limit);
+        }
+    }
+    let slot = match b.prepare_upload(&key, &rel) {
+        Ok(slot) => slot,
+        Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
+    };
+    let mut file = match tokio::fs::File::create(&slot.part).await {
+        Ok(file) => file,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let mut body = body;
+    let mut written = 0u64;
+    let mut failure: Option<Response> = None;
+    let mut too_large = false;
+    while let Some(frame) = body.frame().await {
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(_) => {
+                failure = Some(json_error(StatusCode::BAD_REQUEST, "upload_interrupted"));
+                break;
+            }
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        let Some(total) = written.checked_add(data.len() as u64) else {
+            too_large = true;
+            break;
+        };
+        if total > limit {
+            too_large = true;
+            break;
+        }
+        if let Err(err) = file.write_all(&data).await {
+            failure = Some(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err.to_string(),
+            ));
+            break;
+        }
+        written = total;
+    }
+    let flush_error = if failure.is_none() && !too_large {
+        file.flush().await.err().map(|err| err.to_string())
+    } else {
+        None
+    };
+    drop(file);
+    if too_large || failure.is_some() || flush_error.is_some() {
+        let _ = tokio::fs::remove_file(&slot.part).await;
+        return if too_large {
+            upload_too_large(limit)
+        } else {
+            failure.unwrap_or_else(|| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &flush_error.unwrap_or_default(),
+                )
+            })
+        };
+    }
+    if let Err(err) = b.commit_upload(&slot) {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err);
+    }
+    ok(json!({"ok": true, "bytes": written}))
 }
 
 async fn api_upload_done(State(b): State<Arc<Backend>>, body: Bytes) -> Response {
+    if b.native {
+        return json_error(StatusCode::FORBIDDEN, "native_mode");
+    }
     let body = match parse_body(&body) {
         Ok(v) => v,
         Err(r) => return r,

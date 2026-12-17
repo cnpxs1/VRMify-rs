@@ -234,7 +234,8 @@ cargo run -p vrmify-cli -- convert model.pmx -o model.vrm
 ```
 
 运行时全部是 Rust；`ui/web` 和 `ui/viewer` 是普通 HTML/JS，three.js 已经放进 vendor，没有前端构建步骤。
-运行 VRMify 不需要 Python。
+运行 VRMify 不需要 Python。Tauri 窗口以原生模式运行服务：选文件、拖放都直接使用原始路径；只有
+`vrmify-server` 浏览器模式才会把文件上传成临时副本。
 
 <details>
 <summary><b>目录结构和开发</b></summary>

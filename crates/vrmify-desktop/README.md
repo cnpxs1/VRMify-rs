@@ -1,8 +1,9 @@
 # vrmify-desktop
 
-VRMify 的桌面壳（Tauri 2）。启动时先在后台线程运行 `vrmify_server`（HTTP 只监听 `127.0.0.1`），
-再把标题为 **VRMify** 的主窗口（默认 1280×820）加载到该地址。窗口里就是现有的
-`ui/web` + `ui/viewer` 页面，因此前端不需要引入 Tauri API，也不需要改动。
+VRMify 的桌面壳（Tauri 2）。启动时先在后台线程以 `native=true` 运行 `vrmify_server`
+（HTTP 只监听 `127.0.0.1`），再把标题为 **VRMify** 的主窗口（默认 1280×820）加载到该地址。
+窗口里就是现有的 `ui/web` + `ui/viewer` 页面；前端根据 `/api/state` 的 `native` 字段切换到
+本机路径模式，不需要引入 Tauri JS API。
 
 ## 环境要求
 
@@ -45,8 +46,28 @@ cargo build -p vrmify-desktop
 - `tauri.conf.json` 中的 `frontendDist` 指向 `../../ui/web`，供 Tauri 的编译期资源配置使用；
   运行时窗口实际加载的是后台服务给出的 `http://127.0.0.1:<端口>/` 地址，因此
   `/viewer/`、`/api/*`、`/file/*` 等路由走的都是 `vrmify_server`。
-- 窗口关闭了 Tauri 的文件拖放拦截（`disable_drag_drop_handler()`），保留页面原本在浏览器模式下
-  使用的 HTML5 拖放上传（`ui/web/files.js` 依赖 `dataTransfer`）。
-- 没有使用 Tauri 命令或插件，因此没有 `capabilities` 权限清单。
-- 当前只验证 `cargo check` / `cargo build` 与直接运行 exe；未制作安装包（`cargo tauri build`
-  需要另装 Tauri CLI 与打包工具）。退出窗口即结束进程，后台服务线程随进程一起结束。
+- **原生选文件**：`native=true` 时“添加文件/文件夹”调用 `/api/pick`，由 `rfd` 弹系统对话框并把
+  原始路径直接 `add_paths`，不再走 `<input type=file>`。
+- **原生拖放**：保留 Tauri 的拖放处理，在 `WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. })`
+  中把路径直接交给后端 `add_paths`（文件夹会递归展开）。不会把文件复制到上传目录。页面自身的
+  HTML5 drop 处理在原生模式下不运行。
+- **打开输出位置**：`/api/open` 调系统文件管理器（Windows `explorer /select,`、macOS `open -R`、
+  Linux `xdg-open`）定位最新输出文件。
+- **窗口状态**：通过 `tauri-plugin-window-state` 保存/恢复大小、位置、最大化和全屏状态
+  （存在 Tauri 的应用配置目录，Windows 为 `%APPDATA%\com.vrmify.desktop`）。
+- **关闭清理**：最后一个窗口关闭触发 `RunEvent::Exit`，桌面壳发出关停信号并等待服务线程调用
+  `Backend::close()`；`close()` 会停止转换任务并删除本次会话的 `tmp_dir`（预览/解压缓存）。
+  `ServerRuntime` 的 `Drop` 也会兜底执行同一清理。
+- **上传**：桌面原生模式拒绝 `/api/upload`、`/api/upload/done`（403），不会把大文件读进内存。
+  浏览器模式 `vrmify-serve` 仍用上传：服务端按请求体分块写入本请求独立的 `.part` 文件，默认单文件
+  上限 4 GiB（`DEFAULT_MAX_UPLOAD_BYTES`），超限返回 413 并删除 `.part`；其他 JSON 接口有 32 MiB
+  请求体上限。
+- 没有使用 Tauri IPC 命令，因此没有 `capabilities` 权限清单；窗口状态插件只在 Rust 侧注册。
+- 未制作安装包（`cargo tauri build` 需要另装 Tauri CLI 与打包工具）。
+
+## 验证
+
+```powershell
+cargo test -p vrmify-desktop --bin vrmify-desktop   # native 状态、原始路径拖放、关停清理
+cargo test -p vrmify-server                         # 流式上传/大小上限/native 拒绝上传/清理
+```

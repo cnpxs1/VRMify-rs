@@ -17,7 +17,8 @@ vrmify-rules = { path = "../vrmify-rules" }
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", features = ["http1", "tokio", "query"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "fs", "signal"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "fs", "io-util", "signal"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.18"
 

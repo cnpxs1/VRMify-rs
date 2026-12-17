@@ -234,21 +234,40 @@ async function upload(groups) {
   const total = groups.reduce((n, g) => n + g.files.length, 0);
   if (!total) return;
   let done = 0, failed = 0;
+  let tooLarge = 0, tooLargeLimit = +S.features.max_upload_bytes || 0;
+  const limit = tooLargeLimit;
   const items = [];
   for (const g of groups) {
     const key = await groupKey(g.files);
+    let groupFailed = false;
     for (const x of g.files) {
       toast(t('uploading', { i: ++done, n: total, name: x.file.name }));
+      if (limit && x.file.size > limit) {
+        failed++; tooLarge++; groupFailed = true;
+        continue;
+      }
       try {
-        const r = await (await fetch(`/api/upload?key=${encodeURIComponent(key)}&path=${encodeURIComponent(x.rel)}`,
-          { method: 'POST', body: x.file })).json();
-        if (r.error) failed++;
-      } catch (e) { failed++; }
+        const resp = await fetch(`/api/upload?key=${encodeURIComponent(key)}&path=${encodeURIComponent(x.rel)}`,
+          { method: 'POST', body: x.file });
+        const r = await resp.json();
+        if (!resp.ok || r.error) {
+          failed++; groupFailed = true;
+          if (r.error === 'upload_too_large') {
+            tooLarge++; tooLargeLimit = +r.limit || limit;
+          }
+        }
+      } catch (e) { failed++; groupFailed = true; }
     }
-    items.push({ key, roots: g.roots });
+    // Don't add a partially uploaded group: a PMX without its textures would be misleading.
+    if (!groupFailed) items.push({ key, roots: g.roots });
   }
-  const r = await api('/api/upload/done', { items });
-  toast(failed ? t('uploadFailed', { n: failed }) : t('uploaded', { n: (r.added || []).length }));
+  let added = 0;
+  if (items.length) {
+    const r = await api('/api/upload/done', { items });
+    added = (r.added || []).length;
+  }
+  if (tooLarge) toast(t('uploadTooLarge', { n: tooLarge, max: fmtSize(tooLargeLimit) }));
+  else toast(failed ? t('uploadFailed', { n: failed }) : t('uploaded', { n: added }));
 }
 
 // files from <input type=file>: loose files are one group; with webkitdirectory each file carries its folder path

@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use tokio::net::TcpListener;
 
-pub use backend::{Backend, BackendConfig, VERSION};
+pub use backend::{Backend, BackendConfig, DEFAULT_MAX_UPLOAD_BYTES, VERSION};
 pub use http::router;
 
 /// 启动参数。
@@ -44,6 +44,10 @@ pub struct ServeOptions {
     pub data_dir: Option<PathBuf>,
     /// 浏览器模式上传文件的落盘目录；不传时用系统临时目录下的 `vrmify_uploads`。
     pub uploads_dir: Option<PathBuf>,
+    /// 是否由桌面窗口托管（原生对话框 / 原生路径拖放，禁用上传接口）。
+    pub native: bool,
+    /// 浏览器模式单文件上传上限（字节）。
+    pub max_upload_bytes: u64,
 }
 
 impl Default for ServeOptions {
@@ -54,6 +58,8 @@ impl Default for ServeOptions {
             root: None,
             data_dir: None,
             uploads_dir: None,
+            native: false,
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
         }
     }
 }
@@ -194,6 +200,8 @@ pub async fn serve(opts: ServeOptions) -> Result<RunningServer, ServeError> {
         data_dir: data_dir.clone(),
         rules_ui: opts.rules_ui,
         uploads_dir: opts.uploads_dir,
+        native: opts.native,
+        max_upload_bytes: opts.max_upload_bytes,
     });
     backend.write_startup_log();
     let app = router(backend.clone());

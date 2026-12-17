@@ -254,7 +254,8 @@ cargo run -p vrmify-cli -- convert model.pmx -o model.vrm
 ```
 
 The runtime is Rust; `ui/web` and `ui/viewer` are plain HTML/JS with vendored three.js, so there is no frontend
-build step. Python is not needed to run VRMify.
+build step. Python is not needed to run VRMify. The Tauri window runs the server in native mode: files picked
+or dropped use their original paths; only `vrmify-server` browser mode uploads temporary copies.
 
 <details>
 <summary><b>Project layout and development</b></summary>

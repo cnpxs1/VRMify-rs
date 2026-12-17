@@ -8,11 +8,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::{header, Method, Request};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
-use vrmify_server::{router, Backend, BackendConfig};
+use vrmify_server::{router, Backend, BackendConfig, DEFAULT_MAX_UPLOAD_BYTES};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -43,15 +43,37 @@ impl Drop for TempDir {
 }
 
 fn make_backend(tmp: &TempDir) -> (Arc<Backend>, Router) {
+    make_backend_with(tmp, false, DEFAULT_MAX_UPLOAD_BYTES)
+}
+
+fn make_backend_with(tmp: &TempDir, native: bool, max_upload_bytes: u64) -> (Arc<Backend>, Router) {
     let root = vrmify_server::find_root();
     let b = Backend::new(BackendConfig {
         root_dir: root,
         data_dir: tmp.0.join("data"),
         rules_ui: false,
+        native,
         uploads_dir: Some(tmp.0.join("uploads")),
+        max_upload_bytes,
     });
     let app = router(b.clone());
     (b, app)
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(files_under(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 async fn send(
@@ -325,6 +347,154 @@ async fn upload_then_upload_done_adds_files() {
     assert_eq!(v["ok"], true);
     assert!(!tmp.0.join("escape.pmx").exists());
     assert!(!tmp.0.parent().unwrap().join("escape.pmx").exists());
+}
+
+#[tokio::test]
+async fn native_mode_is_reported_and_rejects_uploads() {
+    let tmp = TempDir::new("native");
+    let (_b, app) = make_backend_with(&tmp, true, DEFAULT_MAX_UPLOAD_BYTES);
+    let st = get_json(&app, "/api/state").await;
+    assert_eq!(st["native"], true);
+    assert_eq!(
+        st["features"]["max_upload_bytes"].as_u64().unwrap(),
+        DEFAULT_MAX_UPLOAD_BYTES
+    );
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/upload?key=native&path=model.pmx")
+        .body(Body::from("should not be uploaded"))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"], "native_mode");
+    assert!(files_under(&tmp.0.join("uploads")).is_empty());
+
+    let (status, _, bytes) = send(
+        &app,
+        Method::POST,
+        "/api/upload/done",
+        Some(json!({"items": []})),
+    )
+    .await;
+    assert_eq!(status, 403);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"], "native_mode");
+}
+
+#[tokio::test]
+async fn streaming_upload_enforces_limit_and_cleans_partial_files() {
+    let tmp = TempDir::new("limit");
+    let (_b, app) = make_backend_with(&tmp, false, 4);
+
+    // 无 Content-Length（分块 / 未知长度）时也在流式写入过程中按字节数拒绝。
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/upload?key=too-big&path=big.pmx")
+        .body(Body::from(vec![1u8; 5]))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"], "upload_too_large");
+    assert_eq!(v["limit"], 4);
+    assert!(
+        files_under(&tmp.0.join("uploads")).is_empty(),
+        "超限上传不能留下 .part 或最终文件"
+    );
+
+    // 声明了 Content-Length 的请求在写盘前就拒绝。
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/upload?key=declared&path=big.pmx")
+        .header(header::CONTENT_LENGTH, "5")
+        .body(Body::from(vec![1u8; 5]))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(files_under(&tmp.0.join("uploads")).is_empty());
+
+    // 刚好的大小可以完整写入，并能按原流程加入文件列表。
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/upload?key=exact&path=model.pmx")
+        .header(header::CONTENT_LENGTH, "4")
+        .body(Body::from(vec![7u8; 4]))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["bytes"], 4);
+    let r = post_json(
+        &app,
+        "/api/upload/done",
+        json!({"items": [{"key": "exact", "roots": ["model.pmx"]}]}),
+    )
+    .await;
+    assert_eq!(r["added"].as_array().unwrap().len(), 1);
+    let files = files_under(&tmp.0.join("uploads"));
+    assert_eq!(files.len(), 1);
+    assert!(files[0].to_string_lossy().ends_with("model.pmx"));
+}
+
+#[tokio::test]
+async fn upload_larger_than_json_body_limit_streams_to_disk() {
+    const SIZE: usize = 33 * 1024 * 1024;
+    let tmp = TempDir::new("stream-large");
+    let (_b, app) = make_backend_with(&tmp, false, 64 * 1024 * 1024);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/upload?key=large&path=large.pmx")
+        .header(header::CONTENT_LENGTH, SIZE)
+        .body(Body::from(vec![5u8; SIZE]))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["bytes"], SIZE);
+    let files = files_under(&tmp.0.join("uploads"));
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::metadata(&files[0]).unwrap().len(), SIZE as u64);
+}
+
+#[tokio::test]
+async fn close_removes_session_temp_dir_and_open_rejects_missing_paths() {
+    let tmp = TempDir::new("cleanup");
+    let (b, app) = make_backend(&tmp);
+    let preview_dir = b.tmp_dir.clone();
+    std::fs::write(preview_dir.join("leftover.part"), b"x").unwrap();
+    assert!(preview_dir.is_dir());
+
+    let r = post_json(&app, "/api/open", json!({"path": ""})).await;
+    assert_eq!(r["ok"], false);
+    let missing = tmp.0.join("missing-output.vrm");
+    let r = post_json(
+        &app,
+        "/api/open",
+        json!({"path": missing.to_string_lossy()}),
+    )
+    .await;
+    assert_eq!(r["ok"], false);
+
+    b.close();
+    assert!(!preview_dir.exists());
+    b.close();
+    assert!(!preview_dir.exists());
 }
 
 #[tokio::test]

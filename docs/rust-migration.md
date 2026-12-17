@@ -62,6 +62,10 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 - [x] `pipeline.py` / `parallel.rs` / `archive.rs`：压缩包、输出目录、并发、其它格式选项
 - [x] `ui/server.py` → Rust HTTP 后端 `vrmify-server`（`/api/*`、长轮询事件、预览缓存、Tune、规则、上传）
 - [x] `ui/app.py` → Tauri 2 桌面壳 `vrmify-desktop`（Rust 启动 `vrmify-server`，WebView 加载 `ui/web` + three-vrm）
+- [x] Tauri 原生集成：桌面后端 `native=true`，`/api/pick` 接回选文件/选文件夹；Tauri 拖放事件直接
+      `add_paths` 原始路径（含文件夹）；窗口大小/位置/最大化状态用 `tauri-plugin-window-state` 保存恢复；
+      最后一个窗口关闭时停掉服务并清理会话临时目录。浏览器模式上传改为分块流式落盘，默认单文件上限
+      4 GiB，超限返回 413 并清理 `.part`。
 - [x] `pmx_preview.py`：`pmx_preview.rs` + CLI `pmx-preview` + 服务器 target=pmx 直通预览；
       7/7 真实模型预览 GLB 语义对照通过
 - [x] `logtext.py`：`logtext.rs`（320 条模板 + 参数/异常前缀匹配，模板表由 `tools/gen_logtext_templates.py` 从原版生成），服务端日志与错误 `en` / `error_en` 已接通
@@ -80,7 +84,7 @@ cargo run -p vrmify-cli -- describe model.vrm    # Tune 面板信息
 cargo run -p vrmify-cli -- apply model.vrm edits.json --out tuned.vrm
 ```
 
-`cargo test --workspace`：**242 passed，0 failed**（2 个既有 doctest ignored）。
+`cargo test --workspace`：单元/集成测试全部通过（2 个既有 doctest ignored）。
 
 ### 最终回归（2026-12-17）
 
@@ -117,7 +121,7 @@ py -3 tools/rust_parity/check_pmx_preview.py  # PMX 直通预览 7/7
 
 ## 已知 Rust 版与 Python 版差异（尚未补齐）
 
-- 浏览器模式可用；Tauri 窗口使用系统 WebView2。
+- 浏览器模式可用；Tauri 窗口使用系统 WebView2，并以 `native=true` 运行后端（原生对话框、原生路径拖放）。
 - 尚未构建安装包（bundle），新的 Rust/Tauri 发布流程也还未接入（旧 Python release workflow 已移除）。
 
 已知有意差异：Rust 的 `human_b` 用 `BTreeMap`，VRM 0.x 扩展里的
