@@ -416,60 +416,7 @@ pub fn nice_name(stem: &str) -> String {
 }
 
 fn today_compact() -> String {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct WinSystemTime {
-            year: u16,
-            month: u16,
-            day_of_week: u16,
-            day: u16,
-            hour: u16,
-            minute: u16,
-            second: u16,
-            milliseconds: u16,
-        }
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetLocalTime(out: *mut WinSystemTime);
-        }
-        // SAFETY：按 Windows API 布局声明结构体，由系统填充本地时间。
-        unsafe {
-            let mut st: WinSystemTime = std::mem::zeroed();
-            GetLocalTime(&mut st);
-            format!("{:04}{:02}{:02}", st.year, st.month, st.day)
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if let Ok(out) = std::process::Command::new("date")
-            .args(["+%Y%m%d"])
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return s;
-                }
-            }
-        }
-        // 兜底：按 UTC 算日期（Howard Hinnant 的 civil_from_days 算法）。
-        let secs = StdSystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let z = secs.div_euclid(86400) + 719468;
-        let era = if z >= 0 { z } else { z - 146096 } / 146097;
-        let doe = z - era * 146097;
-        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        let y = yoe + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = mp + if mp < 10 { 3 } else { -9 };
-        let y = y + if m <= 2 { 1 } else { 0 };
-        format!("{y:04}{m:02}{d:02}")
-    }
+    chrono::Local::now().format("%Y%m%d").to_string()
 }
 
 /// 按 `output` 选项决定源文件的输出目录（会创建目录）。

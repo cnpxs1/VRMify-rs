@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use clap::Parser;
 use vrmify_core::logging::Logger;
 use vrmify_core::pmx2vrm::{convert, ConvertOptions, ScaleMode};

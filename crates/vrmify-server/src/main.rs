@@ -3,6 +3,8 @@
 //! 用法：`vrmify-serve [--port 8765] [--rules-ui] [--root <仓库根目录>] [--data-dir <数据目录>]`。
 //! 只监听 127.0.0.1，启动后打开打印出来的地址（或直接用浏览器访问）即可使用现有界面。
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 use vrmify_server::{serve, ServeOptions};

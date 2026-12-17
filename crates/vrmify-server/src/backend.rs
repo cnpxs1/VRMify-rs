@@ -260,31 +260,17 @@ pub fn clean_ui(ui: Option<&Value>) -> Value {
     Value::Object(out)
 }
 
-/// 默认界面语言：没有保存过语言时按系统语言判断（这里简单地在 Windows 上读系统默认 UI 语言）。
+/// 默认界面语言：没有保存过语言时按系统语言判断。
 pub fn system_lang() -> &'static str {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetUserDefaultUILanguage() -> u16;
-        }
-        // SAFETY：GetUserDefaultUILanguage 不接收参数、只返回 LANGID。
-        let id = unsafe { GetUserDefaultUILanguage() };
-        if id & 0x3FF == 0x04 {
-            return "zh_CN";
-        }
-        return "en";
-    }
-    #[allow(unreachable_code)]
-    {
-        let loc = std::env::var("LANG")
+    let loc = sys_locale::get_locale().unwrap_or_else(|| {
+        std::env::var("LANG")
             .or_else(|_| std::env::var("LC_ALL"))
-            .unwrap_or_default();
-        if loc.to_lowercase().starts_with("zh") {
-            "zh_CN"
-        } else {
-            "en"
-        }
+            .unwrap_or_default()
+    });
+    if loc.to_lowercase().starts_with("zh") {
+        "zh_CN"
+    } else {
+        "en"
     }
 }
 

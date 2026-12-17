@@ -145,6 +145,8 @@
 //! * JSON 解析使用 `serde_json`，错误文本与 Python `json` 不完全逐字相同，
 //!   但同为可读的解析错误。
 
+#![forbid(unsafe_code)]
+
 mod bundle;
 mod constants;
 mod merge;

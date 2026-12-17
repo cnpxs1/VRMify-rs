@@ -9,6 +9,7 @@
 //! 仓库根目录由 `vrmify_server::find_root` 查找，也可以用 `VRMIFY_ROOT` 指定。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
 
 use std::io;
 use std::path::PathBuf;

@@ -18,6 +18,8 @@
 //! });
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod backend;
 mod http;
 mod util;

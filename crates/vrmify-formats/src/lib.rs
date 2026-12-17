@@ -3,6 +3,8 @@
 //! 本 crate 是 Python `formats/` 包的直接 Rust 移植。规范的内存模型是
 //! [`model::Model`]，字段与 `formats.pmxio.read_pmx` 返回的 dict 一一对应。
 
+#![forbid(unsafe_code)]
+
 pub mod archive;
 pub mod fbx_reader;
 pub mod fbxout;

@@ -35,78 +35,14 @@ pub fn in_worker() -> bool {
 
 /// 可用物理内存（GB）；拿不到时按 8 GB 算。
 pub fn free_memory_gb() -> f64 {
-    #[cfg(windows)]
-    {
-        if let Some(v) = free_memory_gb_windows() {
-            return v;
-        }
-        return 8.0;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(v) = free_memory_gb_linux() {
-            return v;
-        }
-        return 8.0;
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let bytes = system.available_memory();
+    if bytes == 0 {
         8.0
+    } else {
+        bytes as f64 / 1024.0 / 1024.0 / 1024.0
     }
-}
-
-#[cfg(windows)]
-fn free_memory_gb_windows() -> Option<f64> {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        dw_length: u32,
-        dw_memory_load: u32,
-        ull_total_phys: u64,
-        ull_avail_phys: u64,
-        ull_total_page_file: u64,
-        ull_avail_page_file: u64,
-        ull_total_virtual: u64,
-        ull_avail_virtual: u64,
-        ull_avail_extended_virtual: u64,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
-    }
-    // SAFETY：结构体按 Windows API 的布局声明，长度字段先填好再传指针。
-    unsafe {
-        let mut m: MemoryStatusEx = std::mem::zeroed();
-        m.dw_length = std::mem::size_of::<MemoryStatusEx>() as u32;
-        if GlobalMemoryStatusEx(&mut m) != 0 {
-            Some(m.ull_avail_phys as f64 / 1024.0 / 1024.0 / 1024.0)
-        } else {
-            None
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn free_memory_gb_linux() -> Option<f64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let mut info: HashMap<String, u64> = HashMap::new();
-    for line in text.lines() {
-        let (k, rest) = line.split_once(':')?;
-        if let Some(first) = rest.split_whitespace().next() {
-            if let Ok(v) = first.parse::<u64>() {
-                info.insert(k.trim().to_string(), v);
-            }
-        }
-    }
-    let kb = info
-        .get("MemAvailable")
-        .copied()
-        .filter(|v| *v > 0)
-        .or_else(|| {
-            let v = info.get("MemFree").copied().unwrap_or(0)
-                + info.get("Cached").copied().unwrap_or(0);
-            (v > 0).then_some(v)
-        })?;
-    Some(kb as f64 / 1024.0 / 1024.0)
 }
 
 // ------------------------------------------------------------------ 核数 --
@@ -126,81 +62,8 @@ pub fn cores() -> usize {
     })
 }
 
-#[cfg(windows)]
 fn detect_cores() -> usize {
-    #[repr(C)]
-    struct Slpi {
-        mask: usize,
-        relationship: i32,
-        _pad: u32,
-        _data: [u64; 2],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetLogicalProcessorInformation(buffer: *mut Slpi, returned_length: *mut u32) -> i32;
-    }
-    // SAFETY：先查询所需缓冲区长度，再按该长度分配并让 API 填充。
-    unsafe {
-        let mut size: u32 = 0;
-        GetLogicalProcessorInformation(std::ptr::null_mut(), &mut size);
-        if size == 0 {
-            return 0;
-        }
-        let count = size as usize / std::mem::size_of::<Slpi>();
-        if count == 0 {
-            return 0;
-        }
-        let mut buf: Vec<Slpi> = Vec::with_capacity(count);
-        let mut got = size;
-        if GetLogicalProcessorInformation(buf.as_mut_ptr(), &mut got) == 0 {
-            return 0;
-        }
-        let n = (got as usize / std::mem::size_of::<Slpi>()).min(count);
-        let slice = std::slice::from_raw_parts(buf.as_ptr(), n);
-        // RelationProcessorCore == 0。
-        slice.iter().filter(|i| i.relationship == 0).count()
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn detect_cores() -> usize {
-    let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") else {
-        return 0;
-    };
-    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    let mut phys = "0".to_string();
-    for line in text.lines() {
-        let Some((key, val)) = line.split_once(':') else {
-            continue;
-        };
-        match key.trim() {
-            "physical id" => phys = val.trim().to_string(),
-            "core id" => {
-                seen.insert((phys.clone(), val.trim().to_string()));
-            }
-            _ => {}
-        }
-    }
-    seen.len()
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn detect_cores() -> usize {
-    if cfg!(target_os = "macos") {
-        if let Ok(out) = std::process::Command::new("sysctl")
-            .args(["-n", "hw.physicalcpu"])
-            .output()
-        {
-            if out.status.success() {
-                if let Ok(n) = String::from_utf8_lossy(&out.stdout).trim().parse::<usize>() {
-                    if n > 0 {
-                        return n;
-                    }
-                }
-            }
-        }
-    }
-    0
+    sysinfo::System::physical_core_count().unwrap_or(0)
 }
 
 /// 一个转换内部同时处理几张贴图：最多 4 个；在并行任务里最多 2 个。
