@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JiGuang283/VRMify/releases/latest"><img src="https://img.shields.io/github/v/release/JiGuang283/VRMify?label=download" alt="Latest release"></a>
+  <a href="https://github.com/cnpxs1/VRMify-rs/releases/latest"><img src="https://img.shields.io/github/v/release/cnpxs1/VRMify-rs?label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078d4" alt="Windows / macOS / Linux">
   <img src="https://img.shields.io/badge/VRM-1.0%20%7C%200.x-7b61ff" alt="VRM 1.0 / 0.x">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-007ec6" alt="License: GPL-3.0"></a>
@@ -69,7 +69,7 @@
 
 ## Quick start
 
-1. Download the build for your platform from [Releases](https://github.com/JiGuang283/VRMify/releases/latest):
+1. Download the build for your platform from [Releases](https://github.com/cnpxs1/VRMify-rs/releases/latest):
    - **Windows (x64)**: `VRMify-v<version>-win64.zip` — unzip and run `VRMify.exe`.
    - **macOS (Apple Silicon)**: `VRMify-v<version>-macos-arm64.zip` — unzip and open `VRMify.app`.
    - **Linux (x64)**: `VRMify-v<version>-linux-x64.tar.gz` — extract and run `./VRMify` (opens in your browser).

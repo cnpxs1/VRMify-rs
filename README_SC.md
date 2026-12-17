@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JiGuang283/VRMify/releases/latest"><img src="https://img.shields.io/github/v/release/JiGuang283/VRMify?label=download" alt="最新版本"></a>
+  <a href="https://github.com/cnpxs1/VRMify-rs/releases/latest"><img src="https://img.shields.io/github/v/release/cnpxs1/VRMify-rs?label=download" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078d4" alt="Windows / macOS / Linux">
   <img src="https://img.shields.io/badge/VRM-1.0%20%7C%200.x-7b61ff" alt="VRM 1.0 / 0.x">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-007ec6" alt="许可证：GPL-3.0"></a>
@@ -66,7 +66,7 @@
 
 ## 快速开始
 
-1. 到 [Releases](https://github.com/JiGuang283/VRMify/releases/latest) 下载对应系统的发布包：
+1. 到 [Releases](https://github.com/cnpxs1/VRMify-rs/releases/latest) 下载对应系统的发布包：
    - **Windows (x64)**：`VRMify-v<版本>-win64.zip`，解压后运行 `VRMify.exe`。
    - **macOS (Apple Silicon)**：`VRMify-v<版本>-macos-arm64.zip`，解压后打开 `VRMify.app`。
    - **Linux (x64)**：`VRMify-v<版本>-linux-x64.tar.gz`，解压后运行 `./VRMify`（自动在浏览器打开界面）。
