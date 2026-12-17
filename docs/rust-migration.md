@@ -65,7 +65,7 @@ py -3 tools/rust_parity/check_pmx.py     # 解析逐字段 + 写出逐字节对�
 - [x] `pmx_preview.py`：`pmx_preview.rs` + CLI `pmx-preview` + 服务器 target=pmx 直通预览；
       7/7 真实模型预览 GLB 语义对照通过
 - [x] `logtext.py`：`logtext.rs`（320 条模板 + 参数/异常前缀匹配，模板表由 `tools/gen_logtext_templates.py` 从原版生成），服务端日志与错误 `en` / `error_en` 已接通
-- [ ] `longpath.py`（可选/后续）
+- [x] `longpath.py`：`vrmify-formats/longpath.rs`（`\\?\` / `\\?\UNC\` 前缀、短路径透传、`probe`）；外部解压工具（7-Zip / WinRAR / Bandizip / bsdtar）的命令行路径也走扩展长度形式；Rust 标准库文件 API 在 Windows 自带长路径处理
 - [x] 服务端差异补齐：多文件按 `jobs` 并行转换（`parallel::run`，带权重/停止/进度）、压缩包成员与非 PMX 源的 `target=pmx` 预览（后台解压→必要时转 PMX→`pmx_preview`）
 - [ ] 逐步撤掉 Python（Python 版目前仍保留为 oracle / 参考实现）
 
@@ -79,7 +79,7 @@ cargo run -p vrmify-cli -- describe model.vrm    # Tune 面板信息
 cargo run -p vrmify-cli -- apply model.vrm edits.json --out tuned.vrm
 ```
 
-`cargo test --workspace`：**239 passed，0 failed**（2 个既有 doctest ignored）。
+`cargo test --workspace`：**242 passed，0 failed**（2 个既有 doctest ignored）。
 
 ### 最终回归（2026-12-17）
 
@@ -115,7 +115,6 @@ py -3 tools/rust_parity/check_pmx_preview.py  # PMX 直通预览 7/7
 
 ## 已知 Rust 版与 Python 版差异（尚未补齐）
 
-- `longpath.py`（Windows 超长路径）未移植，可选。
 - 浏览器模式可用；Tauri 窗口使用系统 WebView2。
 - 未构建安装包（bundle）。
 

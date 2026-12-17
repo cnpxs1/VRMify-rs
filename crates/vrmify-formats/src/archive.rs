@@ -318,7 +318,13 @@ fn run_process(cmd: &[std::ffi::OsString], timeout: Duration) -> Result<ProcessO
     let Some(program) = cmd.first() else {
         return Err("命令为空".to_string());
     };
-    let mut c = Command::new(program);
+    // 外部工具自己的命令行路径不经过 Rust 标准库，超长路径先转成扩展长度形式。
+    let program_path = Path::new(program);
+    let mut c = if program_path.is_absolute() {
+        Command::new(crate::longpath::long_path(program_path))
+    } else {
+        Command::new(program)
+    };
     c.args(&cmd[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -975,8 +981,8 @@ fn extract_tar_external(path: &Path, dest: &Path) -> Result<usize, ArchiveError>
                 .to_string(),
         ));
     };
-    let src = abs_path(path);
-    let dest_abs = abs_path(dest);
+    let src = crate::longpath::long_path(&abs_path(path));
+    let dest_abs = crate::longpath::long_path(&abs_path(dest));
     let cmd: Vec<std::ffi::OsString> = vec![
         tar.into_os_string(),
         "-xf".into(),
@@ -1824,43 +1830,43 @@ fn extract_external_impl(
 ) -> Result<usize, ArchiveError> {
     fs::create_dir_all(dest)?;
     let t = tools(false);
-    let src = abs_path(path);
-    let dest_abs = abs_path(dest);
+    let src_short = abs_path(path);
+    let dest_short = abs_path(dest);
+    let src = crate::longpath::long_path(&src_short);
+    let dest_abs = crate::longpath::long_path(&dest_short);
     let pwd = password.unwrap_or("");
     let mut tries: Vec<(&str, Vec<std::ffi::OsString>)> = Vec::new();
     if let Some(z) = &t.sevenzip {
         let mut cmd: Vec<std::ffi::OsString> = vec![z.into()];
-        for a in [
-            "x".to_string(),
-            "-y".to_string(),
-            "-bd".to_string(),
-            format!("-p{}", if pwd.is_empty() { "nopassword" } else { pwd }),
-            format!("-o{}", dest_abs.display()),
-            "--".to_string(),
-            src.display().to_string(),
-        ] {
-            cmd.push(a.into());
-        }
+        cmd.push("x".into());
+        cmd.push("-y".into());
+        cmd.push("-bd".into());
+        cmd.push(format!("-p{}", if pwd.is_empty() { "nopassword" } else { pwd }).into());
+        let mut o = std::ffi::OsString::from("-o");
+        o.push(dest_abs.as_os_str());
+        cmd.push(o);
+        cmd.push("--".into());
+        cmd.push(src.clone().into_os_string());
         tries.push(("7-Zip", cmd));
     }
     if let Some(u) = &t.unrar {
         if k == "rar" {
             let mut cmd: Vec<std::ffi::OsString> = vec![u.into()];
-            for a in [
-                "x".to_string(),
-                "-y".to_string(),
-                "-o+".to_string(),
-                if pwd.is_empty() {
-                    "-p-".to_string()
-                } else {
-                    format!("-p{pwd}")
-                },
-                "-idq".to_string(),
-                src.display().to_string(),
-                format!("{}{}", dest_abs.display(), std::path::MAIN_SEPARATOR),
-            ] {
-                cmd.push(a.into());
+            cmd.push("x".into());
+            cmd.push("-y".into());
+            cmd.push("-o+".into());
+            if pwd.is_empty() {
+                cmd.push("-p-".into());
+            } else {
+                let mut p = std::ffi::OsString::from("-p");
+                p.push(pwd);
+                cmd.push(p);
             }
+            cmd.push("-idq".into());
+            cmd.push(src.clone().into_os_string());
+            let mut d = dest_abs.clone().into_os_string();
+            d.push(std::path::MAIN_SEPARATOR.to_string());
+            cmd.push(d);
             tries.push(("WinRAR", cmd));
         }
     }
@@ -1871,7 +1877,9 @@ fn extract_external_impl(
         if !pwd.is_empty() {
             cmd.push(format!("-p:{pwd}").into());
         }
-        cmd.push(format!("-o:{}", dest_abs.display()).into());
+        let mut o = std::ffi::OsString::from("-o:");
+        o.push(dest_abs.as_os_str());
+        cmd.push(o);
         cmd.push(src.clone().into_os_string());
         tries.push(("Bandizip", cmd));
     }
@@ -1910,7 +1918,17 @@ fn extract_external_impl(
     }
     let stripped: Vec<String> = errors
         .iter()
-        .map(|e| strip_paths(e, &[src.as_path(), dest_abs.as_path()]))
+        .map(|e| {
+            strip_paths(
+                e,
+                &[
+                    src.as_path(),
+                    src_short.as_path(),
+                    dest_abs.as_path(),
+                    dest_short.as_path(),
+                ],
+            )
+        })
         .collect();
     if stripped.iter().any(|e| has_password_phrase(e)) {
         return Err(ArchiveError::Password(PasswordError::new(!pwd.is_empty())));

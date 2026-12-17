@@ -7,6 +7,7 @@ pub mod archive;
 pub mod fbx_reader;
 pub mod fbxout;
 pub mod imgio;
+pub mod longpath;
 pub mod model;
 pub mod pmxio;
 pub mod pskio;
