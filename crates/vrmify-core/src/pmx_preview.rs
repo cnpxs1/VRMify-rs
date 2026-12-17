@@ -207,6 +207,22 @@ pub fn build_glb(
     log: &mut Logger,
     opts: &PreviewOptions,
 ) -> Result<PreviewStats> {
+    // 设 VRMIFY_PROFILE=1 时在 stderr 打出各阶段毫秒耗时（开发/性能分析用）。
+    let profile = std::env::var_os("VRMIFY_PROFILE").is_some();
+    let mut mark_t = std::time::Instant::now();
+    macro_rules! mark {
+        ($name:expr) => {
+            if profile {
+                let _now = std::time::Instant::now();
+                eprintln!(
+                    "PROFILE\t{}\t{:.3}",
+                    $name,
+                    _now.duration_since(mark_t).as_secs_f64() * 1000.0
+                );
+                mark_t = _now;
+            }
+        };
+    }
     if let Some(parent) = glb_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -221,6 +237,7 @@ pub fn build_glb(
             &owned
         }
     };
+    mark!("read_pmx");
     let base_dir_buf: PathBuf = match base_dir {
         Some(p) => p.to_path_buf(),
         None => pmx_path
@@ -261,6 +278,7 @@ pub fn build_glb(
     } else {
         [(0usize, 0usize)].into_iter().collect()
     };
+    mark!("setup_weights");
 
     let mut gb = GlbBuilder::new();
     gb.samplers.push(vrmio::default_sampler());
@@ -283,7 +301,9 @@ pub fn build_glb(
             tex_opt: None,
         },
     );
+    mark!("material_builder_new");
     mats.prefetch(opts.threads);
+    mark!("tex_prefetch");
     let (mut prims, _mat_gidx) = mesh::build_primitives(
         model,
         xf,
@@ -296,11 +316,13 @@ pub fn build_glb(
         None,
         Some(&joint_slot),
     );
+    mark!("build_primitives");
     if prims.is_empty() {
         return Err(PreviewError::Message("此 PMX 没有可用的面数据".to_string()));
     }
     mats.log_summary(log);
     mesh::write_accessors(mats.gb, &mut prims, true);
+    mark!("write_accessors");
 
     // 顶点表情（直通为 glTF morph targets）
     let vmorphs = collect_vertex_morphs(&model.morphs);
@@ -370,6 +392,7 @@ pub fn build_glb(
             target_names.push(nm);
         }
     }
+    mark!("vertex_morphs");
 
     let groups = mesh::group_meshes(&prims, target_names.len());
     let mesh_name = if model.name.is_empty() {
@@ -386,6 +409,7 @@ pub fn build_glb(
         opts.sparse_morphs,
         false,
     );
+    mark!("build_meshes");
     let mut gltf_meshes = gltf_meshes;
     if nb == 0 {
         // 无骨静态道具：去掉 JOINTS_0 / WEIGHTS_0 两个属性
@@ -479,6 +503,7 @@ pub fn build_glb(
     let mut root_children = top_bones.clone();
     root_children.extend(mesh_nodes.iter().copied());
     nodes.push(json!({"name": "root", "children": root_children}));
+    mark!("nodes");
 
     let pmx_meta = json!({
         "name": if model.name.is_empty() {
@@ -515,6 +540,7 @@ pub fn build_glb(
     };
     let has_images = !mats.gb.images.is_empty();
     drop(mats);
+    mark!("ibm+clone_materials");
 
     let mut gltf = Map::new();
     gltf.insert(
@@ -558,6 +584,7 @@ pub fn build_glb(
     }
     let gltf = Value::Object(gltf);
     let size = vrmio::write_glb(&gltf, &gb, glb_path)?;
+    mark!("write_glb");
     let node_count = gltf["nodes"].as_array().map(|a| a.len()).unwrap_or(0);
     log.log(
         format!(
@@ -572,6 +599,8 @@ pub fn build_glb(
         ),
         Some("ok"),
     );
+    mark!("finalize");
+    let _ = mark_t;
     Ok(PreviewStats {
         nodes: node_count,
         primitives: prims.len(),

@@ -155,3 +155,52 @@ load` 用 flat 数据算 alpha 统计与网格，省掉 `Vec<Vec<[u8;4]>>` 的�
   昔涟5 峰值 **315 → 228 MB**（Python 约 247 MB）。相比第一轮优化，峰值降低约 28%。
 - 回归：7 个模型 × 2 规格仍 **14/14 语义一致**；`check_materials.py` 7/7；
   `cargo test --workspace` 全部通过。
+
+## 预览路径的主要耗时
+
+### 普通 VRM 预览（默认 target=vrm）
+
+服务端预览就是在后台线程里跑一次临时 VRM 转换（同样的转换流程，只是输出到临时目录，
+并带上 Tune edits）。优化后昔涟5的一次阶段采样（ms，合计约 539）：
+
+| 阶段 | ms | 占比 |
+|---|---:|---:|
+| tex_prefetch | 168.8 | 31% |
+| build_primitives | 142.6 | 27% |
+| weights_skeleton | 59.4 | 11% |
+| read_pmx | 34.2 | 6% |
+| build_expressions | 23.5 | 4% |
+| gaze+flatten_morphs | 22.2 | 4% |
+| split_partial+checks | 19.9 | 4% |
+| write_glb | 16.4 | 3% |
+| rules+setup | 14.6 | 3% |
+| springbone | 8.9 | 2% |
+| apply_tpose+winding | 7.2 | 1% |
+| 其它 | ~30 | 6% |
+
+最大头仍是贴图预读，其次是 build_primitives；CLI 直接测墙钟约 0.5–0.6 s。
+相同选项/规则指纹的预览命中缓存时约 0，改选项会换 key 重新走上面的完整流程。
+
+### “只转 PMX”的 PMX 直通预览
+
+`target=pmx` 走的是 `pmx_preview::build_glb`，不做 VRM 转换。昔涟5的一次采样：
+**墙钟约 0.99 s，阶段合计 931 ms**：
+
+| 阶段 | ms | 占比 |
+|---|---:|---:|
+| tex_prefetch | 642.0 | 69% |
+| build_primitives | 157.9 | 17% |
+| read_pmx | 40.9 | 4% |
+| vertex_morphs | 34.0 | 4% |
+| setup_weights | 23.7 | 3% |
+| write_glb | 23.6 | 3% |
+| write_accessors / nodes / ibm / build_meshes | ~9 | 1% |
+
+**这里是目前预览的最大问题**：`PreviewOptions::default()` 的 `threads` 是 **1**，
+服务端 `preview_locked` 的 PMX 分支传的正是 `PreviewOptions::default()`；也就是说
+贴图预读是顺序跑的（642 ms）。Python 服务端 `_run_pmx_preview` 会显式传
+`threads=parallel.threads()`（4）；对照实测 Python PMX 预览 threads=1 约 1.6–1.9 s，
+threads=4 约 1.0 s。Rust 用 1 线程已经约 1.0 s，如果把服务端也改成传 4 线程，
+预计预读可降到 ~170 ms、总时间约 0.5 s。此处需要改 `backend.rs:1686` 的调用
+（`PreviewOptions { threads: vrmify_core::parallel::threads(), ..Default::default() }`），
+当前只测了尚未改。
