@@ -1677,13 +1677,18 @@ pub fn preview_locked(
         }
         let glb_path = dir.join(format!("{model}.glb"));
         let mut log = vrmify_core::logging::Logger::none();
+        // 与 Python 服务端一致：预览也按机器可用线程并行预读贴图。
+        let preview_opts = vrmify_core::pmx_preview::PreviewOptions {
+            threads: vrmify_core::parallel::threads(),
+            ..Default::default()
+        };
         match vrmify_core::pmx_preview::build_glb(
             Some(&src),
             &glb_path,
             None,
             None,
             &mut log,
-            &vrmify_core::pmx_preview::PreviewOptions::default(),
+            &preview_opts,
         ) {
             Ok(_) => {
                 let url = register_token_locked(g, &glb_path);

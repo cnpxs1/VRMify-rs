@@ -335,6 +335,7 @@ fn main() {
             let opts = vrmify_core::pmx_preview::PreviewOptions {
                 sparse_morphs: !dense_morphs,
                 scale,
+                threads: vrmify_core::parallel::threads(),
                 ..Default::default()
             };
             match vrmify_core::pmx_preview::build_glb(Some(&pmx), &out, None, None, &mut log, &opts)

@@ -201,9 +201,9 @@ load` 用 flat 数据算 alpha 统计与网格，省掉 `Vec<Vec<[u8;4]>>` 的�
 贴图预读是顺序跑的（642 ms）。Python 服务端 `_run_pmx_preview` 会显式传
 `threads=parallel.threads()`（4）；对照实测 Python PMX 预览 threads=1 约 1.6–1.9 s，
 threads=4 约 1.0 s。Rust 用 1 线程已经约 1.0 s，如果把服务端也改成传 4 线程，
-预计预读可降到 ~170 ms、总时间约 0.5 s。此处需要改 `backend.rs:1686` 的调用
+预计预读可降到 ~170 ms、总时间约 0.5 s。已按此修改 `backend.rs` 的调用
 （`PreviewOptions { threads: vrmify_core::parallel::threads(), ..Default::default() }`），
-当前只测了尚未改。
+CLI `pmx-preview` 也改为用 `parallel::threads()`。
 
 ### 实测 HTTP 预览与 dev/release 差异
 
@@ -220,3 +220,21 @@ threads=4 约 1.0 s。Rust 用 1 线程已经约 1.0 s，如果把服务端也�
 要用真实性能需构建/运行 release：`cargo build --release -p vrmify-desktop`
 （本轮之前还没有生成 release 的 Tauri 可执行文件）；以 release 服务端实测为
 0.785 s 就绪 + 0.073 s 下载，WebView 解析/首帧渲染尚未单独计时。
+
+### 预览优化（已实施）
+
+1. **PMX 直通预览并行**：服务端 PMX 分支和 CLI `pmx-preview` 的 `PreviewOptions.threads`
+   改为 `parallel::threads()`（本机 4）。CLI 实测：
+   - 昔涟5：**0.994 → 0.575 s**（4 次中位）；
+   - 少女：0.856 → 0.479 s；
+   - release 服务端 `target=pmx` 从请求到拿到 URL：**0.50 s**（之后下载 0.075 s）。
+   - `check_pmx_preview.py` 7/7 仍一致。
+2. **跨转换贴图缓存**：默认路径（无 known_alpha、无透明剥离、瘦身未开启）的
+   `LoadedTexture` 按「路径 + 文件大小 + mtime」缓存，`Arc` 零拷贝复用；总容量上限
+   64 MB（超限淘汰最早项），`VRMIFY_NO_TEX_CACHE=1` 可关闭。带规则/选项变化重转时，
+   `tex_prefetch` 不再重做 PNG 解码与 alpha 网格。
+   - release 服务端同进程重复预览（昔涟5，关→开→关 `vrm.outline`）：
+     关缓存时 首次 0.797 s、改选项后 0.765 s；开缓存时 首次 0.797 s、改选项后 **0.593 s**
+     （省约 170 ms，约 22%）；再改回已见过的选项命中旧预览缓存 0.002 s。
+   - 缓存开启/关闭生成的服务端文件逐字节相同（25718068 字节）；
+     全量 14/14 语义一致，`cargo test --workspace` 通过。

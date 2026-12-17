@@ -11,14 +11,14 @@
 //! * `used_alpha` 的 UV 栅格化用 Rust 实现：顶点坐标先向下取整，再按整数扫描线填充
 //!   （与 Pillow `ImageDraw.polygon` 的整数扫描线规则一致；极少数边界像素的取舍可能
 //!   和 Pillow 的定点实现差 1 列，对透明统计影响极小）。
-//! * `prefetch` 目前顺序预读，参数 `threads` 保留但不并行；预读结果和延迟读取的结果
-//!   一致。
+//! * `prefetch` 按 `threads` 并行预读；默认路径（无已知 alpha、无透明剥离、无瘦身）的
+//!   贴图结果还有带上限的进程内缓存，改姿势/物理等参数重转时可复用。
 //! * `TextureOptimizer` 没有 Pillow 的「复用已打开图片」入口，`_load` 里的瘦身在需要时
 //!   会重新解码一次贴图（结果一致，只多一点 CPU）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Map, Value};
 use vrmify_formats::imgio::{self, AlphaStats, TextureOptimizer};
@@ -1321,6 +1321,69 @@ struct LoadedTexture {
     grid: Option<AlphaGrid>,
 }
 
+/// 跨转换复用的贴图结果缓存键：路径 + 文件大小 + 修改时间（纳秒）。
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TextureCacheKey {
+    path: String,
+    len: u64,
+    modified_ns: u128,
+}
+
+struct TextureCache {
+    entries: HashMap<TextureCacheKey, (Arc<LoadedTexture>, usize)>,
+    order: Vec<TextureCacheKey>,
+    total: usize,
+}
+
+/// 贴图缓存总字节上限（只缓存数据本身和 alpha 网格，不含临时解码缓冲）。
+const TEXTURE_CACHE_LIMIT: usize = 64 * 1024 * 1024;
+
+impl TextureCache {
+    fn new() -> Self {
+        TextureCache {
+            entries: HashMap::new(),
+            order: Vec::new(),
+            total: 0,
+        }
+    }
+
+    fn get(&mut self, key: &TextureCacheKey) -> Option<Arc<LoadedTexture>> {
+        let hit = self.entries.get(key).map(|(v, _)| Arc::clone(v));
+        if hit.is_some() {
+            self.order.retain(|k| k != key);
+            self.order.push(key.clone());
+        }
+        hit
+    }
+
+    fn put(&mut self, key: TextureCacheKey, value: Arc<LoadedTexture>) {
+        let size = value.data.len()
+            + value.slim.as_ref().map_or(0, |(d, _)| d.len())
+            + value.grid.as_ref().map_or(0, |g| g.data.len());
+        if size > TEXTURE_CACHE_LIMIT || self.entries.contains_key(&key) {
+            return;
+        }
+        self.entries.insert(key.clone(), (Arc::clone(&value), size));
+        self.order.push(key);
+        self.total += size;
+        while self.total > TEXTURE_CACHE_LIMIT {
+            let Some(old) = self.order.first().cloned() else {
+                break;
+            };
+            self.order.remove(0);
+            if let Some((_, s)) = self.entries.remove(&old) {
+                self.total = self.total.saturating_sub(s);
+            }
+        }
+    }
+}
+
+static TEXTURE_CACHE: OnceLock<Mutex<TextureCache>> = OnceLock::new();
+
+fn texture_cache() -> &'static Mutex<TextureCache> {
+    TEXTURE_CACHE.get_or_init(|| Mutex::new(TextureCache::new()))
+}
+
 #[derive(Clone, Default)]
 struct OverrideValues {
     double_sided: Option<bool>,
@@ -1342,7 +1405,7 @@ struct OverrideValues {
 /// 典型调用顺序（与 `pmx2vrm.py` 一致）：
 ///
 /// 1. `let mut mb = MaterialBuilder::new(&model, base_dir, &mut gb, is1, &flat, opts);`
-/// 2. `mb.prefetch(4);`（顺序预读贴图，可省略）
+/// 2. `mb.prefetch(4);`（并行预读贴图，可省略）
 /// 3. 网格阶段为每个实际使用的 PMX 材质调用 `mb.make(mi, &model.materials[mi])`，返回
 ///    glTF 材质序号；
 /// 4. `mb.finalize();`（关闭双层半透明材质的双面）
@@ -1366,7 +1429,7 @@ pub struct MaterialBuilder<'a> {
     pub tex_files: HashMap<i32, PathBuf>,
     /// 按不透明处理的贴图序号。
     pub opaque_tex: BTreeSet<i32>,
-    pre: HashMap<i32, Option<LoadedTexture>>,
+    pre: HashMap<i32, Option<Arc<LoadedTexture>>>,
     toon_pre: HashMap<i32, Option<ToonShading>>,
     /// 贴图文件名查找器。
     pub finder: TextureFinder,
@@ -1590,10 +1653,47 @@ impl<'a> MaterialBuilder<'a> {
 
     /// PMX 贴图序号 → `(原图数据, mime, 透明统计, 瘦身后的 (数据, mime), 缩小的 alpha)`；
     /// 读不了为 `None`。不改动 `self` 的状态，因此可以在多线程里并发调用。
-    fn load(&self, idx: i32) -> Option<LoadedTexture> {
+    fn load(&self, idx: i32) -> Option<Arc<LoadedTexture>> {
         let prof = std::env::var_os("VRMIFY_PROFILE").is_some();
         let t_all = std::time::Instant::now();
         let c = self.find(idx)?;
+        let key = alpha_key(&c);
+        let has_known = self.known_alpha.contains_key(&key);
+        let need_opt = self.tex_opt.as_ref().map_or(false, |o| o.active());
+        // 默认路径（无已知 alpha、无透明剥离、无瘦身）的完整结果可跨转换复用。
+        let cache_enabled = std::env::var_os("VRMIFY_NO_TEX_CACHE").is_none();
+        let cache_key =
+            if cache_enabled && !has_known && !need_opt && !self.opaque_tex.contains(&idx) {
+                std::fs::metadata(&c).ok().and_then(|m| {
+                    let modified = m.modified().ok()?;
+                    let nanos = modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_nanos();
+                    Some(TextureCacheKey {
+                        path: key.clone(),
+                        len: m.len(),
+                        modified_ns: nanos,
+                    })
+                })
+            } else {
+                None
+            };
+        if let Some(ck) = &cache_key {
+            if let Some(hit) = texture_cache().lock().unwrap().get(ck) {
+                if prof {
+                    eprintln!(
+                        "PROFILE_TEX\t{}\t{}\tcache=hit\ttotal={:.1}",
+                        idx,
+                        c.file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        t_all.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+                return Some(hit);
+            }
+        }
         let (data_opt, mime_opt) = vrmio::load_texture(&c);
         let t_read = t_all.elapsed().as_secs_f64() * 1000.0;
         let data = match data_opt {
@@ -1611,16 +1711,14 @@ impl<'a> MaterialBuilder<'a> {
                 .as_ref()
                 .filter(|o| o.active())
                 .map(|o| o.process(&data, &mime));
-            return Some(LoadedTexture {
+            return Some(Arc::new(LoadedTexture {
                 data,
                 mime,
                 alpha: None,
                 slim,
                 grid: None,
-            });
+            }));
         }
-        let key = alpha_key(&c);
-        let has_known = self.known_alpha.contains_key(&key);
         let mut alpha: Option<AlphaStats> = if has_known {
             self.known_alpha.get(&key).copied().flatten()
         } else {
@@ -1628,7 +1726,6 @@ impl<'a> MaterialBuilder<'a> {
         };
         let is_png = data.len() >= 8 && data[..8] == imgio::PNG_MAGIC;
         let mut need_alpha = !has_known && is_png;
-        let need_opt = self.tex_opt.as_ref().map_or(false, |o| o.active());
         let transparent = |a: Option<AlphaStats>| -> bool {
             match a {
                 Some((n, trans, _)) => n > 0 && trans as f64 >= n as f64 * 0.001,
@@ -1705,13 +1802,17 @@ impl<'a> MaterialBuilder<'a> {
                 t_all.elapsed().as_secs_f64() * 1000.0
             );
         }
-        Some(LoadedTexture {
+        let out = Arc::new(LoadedTexture {
             data,
             mime,
             alpha,
             slim,
             grid,
-        })
+        });
+        if let Some(ck) = cache_key {
+            texture_cache().lock().unwrap().put(ck, Arc::clone(&out));
+        }
+        Some(out)
     }
 
     /// PMX 自定义 toon 贴图序号 → `_toon_shading` 结果（无副作用，可并发预取）。
@@ -1757,9 +1858,9 @@ impl<'a> MaterialBuilder<'a> {
 
     /// 材质要用的贴图（含自定义 toon）先一起读好，结果留给 `resolve_tex` / `toon_params`。
     ///
-    /// Python 版用线程池并行；这里按 `threads` 把贴图分块交给 `std::thread::scope` 并行读取
-    /// （`load` 不修改 self，可以安全共享）。预读结果写回 `self.pre`，贴图写进 GLB 的顺序
-    /// 仍由后面 `resolve_tex` 的调用顺序决定，与延迟读取一致。
+    /// Python 版用线程池并行；这里用 `std::thread::scope` + 共享原子下标动态取任务，
+    /// 由最多 `threads` 个线程并行读取（`load` 不修改 self，可以安全共享）。预读结果写回
+    /// `self.pre`，贴图写进 GLB 的顺序仍由后面 `resolve_tex` 的调用顺序决定，与延迟读取一致。
     pub fn prefetch(&mut self, threads: usize) {
         let mut want: Vec<i32> = Vec::new();
         let mut want_toon: Vec<i32> = Vec::new();
@@ -1787,7 +1888,7 @@ impl<'a> MaterialBuilder<'a> {
             let this: &Self = self;
             // 动态取任务（共享下标），避免静态分块时最大贴图和一堆小图落进同一块而失衡。
             let next = std::sync::atomic::AtomicUsize::new(0);
-            let results: std::sync::Mutex<Vec<(i32, Option<LoadedTexture>)>> =
+            let results: std::sync::Mutex<Vec<(i32, Option<Arc<LoadedTexture>>)>> =
                 std::sync::Mutex::new(Vec::with_capacity(want.len()));
             std::thread::scope(|scope| {
                 for _ in 0..nthreads {
@@ -1840,27 +1941,23 @@ impl<'a> MaterialBuilder<'a> {
         } else if how == Some("moved") {
             self.tex_moved.insert(rel.clone());
         }
-        let Some(LoadedTexture {
-            data,
-            mime,
-            alpha,
-            slim,
-            grid,
-        }) = got
-        else {
+        let Some(lt) = got else {
             self.img_cache.insert(idx, -1);
             return -1;
         };
-        self.tex_alpha.insert(idx, alpha);
-        if let Some(g) = grid {
-            self.tex_grid.insert(idx, g);
+        self.tex_alpha.insert(idx, lt.alpha);
+        if let Some(g) = &lt.grid {
+            self.tex_grid.insert(idx, g.clone());
         }
         // 没有瘦身结果（优化器未激活）时直接用原图，不再复制一份字节。
-        let (data, mime) = match (self.tex_opt.as_deref_mut(), slim) {
-            (Some(opt), Some(s)) => opt.account(&data, s),
-            _ => (data, mime),
+        let optimized = match self.tex_opt.as_deref_mut() {
+            Some(opt) if lt.slim.is_some() => Some(opt.account(&lt.data, lt.slim.clone().unwrap())),
+            _ => None,
         };
-        let image = self.gb.add_image(data.as_slice(), &mime);
+        let image = match optimized {
+            Some((data, mime)) => self.gb.add_image(data.as_slice(), &mime),
+            None => self.gb.add_image(lt.data.as_slice(), &lt.mime),
+        };
         let ti = self.gb.add_texture(image) as i32;
         self.img_cache.insert(idx, ti);
         ti
