@@ -13,11 +13,13 @@ const vendor = join(here, 'vendor');
 const checkOnly = process.argv.includes('--check');
 
 const files = [
-  ['three/build/three.module.min.js', 'three/three.module.min.js'],
+  ['three/build/three.module.js', 'three/three.module.js'],
+  ['three/build/three.core.js', 'three/three.core.js'],
   ['three/LICENSE', 'three/LICENSE'],
   ['three/examples/jsm/controls/OrbitControls.js', 'three/addons/controls/OrbitControls.js'],
   ['three/examples/jsm/loaders/GLTFLoader.js', 'three/addons/loaders/GLTFLoader.js'],
   ['three/examples/jsm/utils/BufferGeometryUtils.js', 'three/addons/utils/BufferGeometryUtils.js'],
+  ['three/examples/jsm/utils/SkeletonUtils.js', 'three/addons/utils/SkeletonUtils.js'],
   ['@pixiv/three-vrm/lib/three-vrm.module.min.js', 'three-vrm/three-vrm.module.min.js'],
   ['@pixiv/three-vrm/LICENSE', 'three-vrm/LICENSE'],
 ];
