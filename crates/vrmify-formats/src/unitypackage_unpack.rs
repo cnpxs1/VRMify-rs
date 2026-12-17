@@ -108,8 +108,8 @@ fn padding_of(size: u64) -> u64 {
 }
 
 fn read_tar_data<R: Read>(r: &mut R, size: u64) -> Result<Vec<u8>, UnityPackageError> {
-    let n = usize::try_from(size)
-        .map_err(|_| UnityPackageError::Format("tar 成员过大".to_string()))?;
+    let n =
+        usize::try_from(size).map_err(|_| UnityPackageError::Format("tar 成员过大".to_string()))?;
     let mut buf = vec![0u8; n];
     r.read_exact(&mut buf)?;
     skip_bytes(r, padding_of(size))?;
@@ -376,11 +376,7 @@ fn write_member(
             .to_string();
         emit(
             log,
-            &format!(
-                "  {:>8.1} KB  {}",
-                data.len() as f64 / 1024.0,
-                rel_display
-            ),
+            &format!("  {:>8.1} KB  {}", data.len() as f64 / 1024.0, rel_display),
         );
     }
     Ok(())
@@ -448,15 +444,7 @@ pub fn unpack(
         if paths.contains_key(&m.guid) {
             if let Some(items) = pending.remove(&m.guid) {
                 for (fn_name, data) in items {
-                    write_member(
-                        outdir,
-                        &paths,
-                        &m.guid,
-                        &fn_name,
-                        &data,
-                        verbose,
-                        &mut log,
-                    )?;
+                    write_member(outdir, &paths, &m.guid, &fn_name, &data, verbose, &mut log)?;
                 }
             }
             write_member(
@@ -487,10 +475,7 @@ pub fn unpack(
         }
     }
     if verbose {
-        emit(
-            &mut log,
-            &format!("\n{} files -> {}", n, outdir.display()),
-        );
+        emit(&mut log, &format!("\n{} files -> {}", n, outdir.display()));
     }
     Ok(0)
 }
@@ -602,7 +587,13 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let pkg = tmp.join("evil.unitypackage");
-        make_pkg(&pkg, &[("g1/pathname", b"Assets/../../evil.txt"), ("g1/asset", b"x")]);
+        make_pkg(
+            &pkg,
+            &[
+                ("g1/pathname", b"Assets/../../evil.txt"),
+                ("g1/asset", b"x"),
+            ],
+        );
         let out = tmp.join("out");
         unpack(&pkg, &out, false, false, None).unwrap();
         assert!(!tmp.join("evil.txt").exists());

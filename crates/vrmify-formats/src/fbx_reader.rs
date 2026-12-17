@@ -177,10 +177,7 @@ impl FbxNode {
 
     /// 所有同名子节点（对应 Python 的 `find`）。
     pub fn find(&self, name: &str) -> Vec<&FbxNode> {
-        self.children
-            .iter()
-            .filter(|c| c.name == name)
-            .collect()
+        self.children.iter().filter(|c| c.name == name).collect()
     }
 
     /// 第一个同名子节点（对应 Python 的 `get`）。
@@ -204,10 +201,13 @@ impl FbxNode {
 
 // ------------------------------------------------------------ 二进制读取 --
 
-fn take<'a>(d: &'a [u8], p: &mut usize, n: usize, what: &'static str) -> Result<&'a [u8], FbxError> {
-    let end = p
-        .checked_add(n)
-        .ok_or(FbxError::Truncated(what))?;
+fn take<'a>(
+    d: &'a [u8],
+    p: &mut usize,
+    n: usize,
+    what: &'static str,
+) -> Result<&'a [u8], FbxError> {
+    let end = p.checked_add(n).ok_or(FbxError::Truncated(what))?;
     let s = d.get(*p..end).ok_or(FbxError::Truncated(what))?;
     *p = end;
     Ok(s)
@@ -516,9 +516,7 @@ impl<'a> AsciiParser<'a> {
         let start = self.i;
         let mut j = self.i;
         let bytes = self.s.as_bytes();
-        while j < self.n
-            && !matches!(bytes[j], b':' | b'{' | b' ' | b'\t' | b'\r' | b'\n')
-        {
+        while j < self.n && !matches!(bytes[j], b':' | b'{' | b' ' | b'\t' | b'\r' | b'\n') {
             j += 1;
         }
         let nm = self.s[start..j].to_string();
@@ -558,9 +556,7 @@ impl<'a> AsciiParser<'a> {
         let start = self.i;
         let bytes = self.s.as_bytes();
         let mut j = self.i;
-        while j < self.n
-            && matches!(bytes[j], b'+' | b'-' | b'.' | b'0'..=b'9' | b'e' | b'E')
-        {
+        while j < self.n && matches!(bytes[j], b'+' | b'-' | b'.' | b'0'..=b'9' | b'e' | b'E') {
             j += 1;
         }
         let tok = &self.s[start..j];
@@ -581,8 +577,7 @@ impl<'a> AsciiParser<'a> {
     fn token(&mut self) -> String {
         let bytes = self.s.as_bytes();
         let mut j = self.i;
-        while j < self.n && !matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'{' | b'}')
-        {
+        while j < self.n && !matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'{' | b'}') {
             j += 1;
         }
         let tok = self.s[self.i..j].to_string();
@@ -905,10 +900,7 @@ mod tests {
         let text = "FBXHeaderExtension: {\n FBXVersion: 7400\n}\nObjects: {\n G: 1, \"x\", \"Mesh\" {\n  PolygonVertexIndex: *3 { a: 0,1,-3 }\n }\n}\n";
         let (ver, top) = parse_ascii(text);
         assert_eq!(ver, 7400);
-        let pvi = top[1].children[0]
-            .get("PolygonVertexIndex")
-            .unwrap()
-            .props[0]
+        let pvi = top[1].children[0].get("PolygonVertexIndex").unwrap().props[0]
             .to_i64_vec()
             .unwrap();
         assert_eq!(pvi, vec![0, 1, -3]);
@@ -1039,10 +1031,7 @@ mod tests {
         let iz = zlib_bytes(&iraw);
         props.extend_from_slice(&array_prop(b'i', 4, 1, &iz));
         // l 数组未压缩
-        let lraw: Vec<u8> = [5i64, -6]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let lraw: Vec<u8> = [5i64, -6].iter().flat_map(|v| v.to_le_bytes()).collect();
         props.extend_from_slice(&array_prop(b'l', 2, 0, &lraw));
         // c 数组（字节序列 → IntArray）
         let craw: Vec<u8> = vec![250, 1, 2];

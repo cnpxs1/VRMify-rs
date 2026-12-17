@@ -345,10 +345,7 @@ pub fn export_model(
             if let MorphOffset::Vertex { index, value } = off {
                 let vi = *index as usize;
                 if vi < nv {
-                    pairs.insert(
-                        vi,
-                        [value[0] as f64, value[1] as f64, value[2] as f64],
-                    );
+                    pairs.insert(vi, [value[0] as f64, value[1] as f64, value[2] as f64]);
                 }
             }
         }
@@ -449,10 +446,7 @@ pub fn export_model(
     let n_tex = materials.iter().filter(|m| m.tex >= 0).count();
     out.push("Definitions:  {".to_string());
     out.push("\tVersion: 100".to_string());
-    out.push(format!(
-        "\tCount: {}",
-        6 + if n_tex > 0 { 2 } else { 0 }
-    ));
+    out.push(format!("\tCount: {}", 6 + if n_tex > 0 { 2 } else { 0 }));
     out.push("\tObjectType: \"GlobalSettings\" {".to_string());
     out.push("\t\tCount: 1".to_string());
     out.push("\t}".to_string());
@@ -494,7 +488,11 @@ pub fn export_model(
         "\t\t\t",
         verts.iter().flat_map(|v| {
             let p = xf([v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64]);
-            [format_f32_value(p[0]), format_f32_value(p[1]), format_f32_value(p[2])]
+            [
+                format_f32_value(p[0]),
+                format_f32_value(p[1]),
+                format_f32_value(p[2]),
+            ]
         }),
     ));
     out.push("\t\t} ".to_string());
@@ -504,7 +502,11 @@ pub fn export_model(
         let a = faces[t * 3] as i64;
         let b = faces[t * 3 + 1] as i64;
         let c = faces[t * 3 + 2] as i64;
-        let (a, b, c) = if opts.reverse_winding { (c, b, a) } else { (a, b, c) };
+        let (a, b, c) = if opts.reverse_winding {
+            (c, b, a)
+        } else {
+            (a, b, c)
+        };
         tris.push((a, b, c));
     }
     out.push(format!("\t\tPolygonVertexIndex: *{}  {{", ntris * 3));
@@ -591,10 +593,7 @@ pub fn export_model(
             per_mat.resize(ntris, 0);
         }
         per_mat.truncate(ntris);
-        out.push(arr_line(
-            "\t\t\t\t",
-            per_mat.iter().map(|x| x.to_string()),
-        ));
+        out.push(arr_line("\t\t\t\t", per_mat.iter().map(|x| x.to_string())));
         out.push("\t\t\t} ".to_string());
         out.push("\t\t}".to_string());
     }
@@ -621,13 +620,7 @@ pub fn export_model(
     // 骨骼：Model(LimbNode)
     let bpos: Vec<[f64; 3]> = bones
         .iter()
-        .map(|b| {
-            xf([
-                b.pos[0] as f64,
-                b.pos[1] as f64,
-                b.pos[2] as f64,
-            ])
-        })
+        .map(|b| xf([b.pos[0] as f64, b.pos[1] as f64, b.pos[2] as f64]))
         .collect();
     for (bi, b) in bones.iter().enumerate() {
         let p = b.parent;
@@ -758,11 +751,7 @@ pub fn export_model(
             for &(mi, ti) in &tex_ids {
                 let vid = tex_id0 + mi as i64 * 2;
                 let tid = vid + 1;
-                let mut fname = opts
-                    .tex_files
-                    .get(&mi)
-                    .filter(|s| !s.is_empty())
-                    .cloned();
+                let mut fname = opts.tex_files.get(&mi).filter(|s| !s.is_empty()).cloned();
                 if fname.is_none() {
                     let needle = format!("tex{:02}", ti);
                     fname = folder_names
@@ -777,7 +766,10 @@ pub fn export_model(
                 let rel = format!("textures/{}", fname);
                 tex_files.insert(mi, rel.clone());
                 let rel_esc = escape(&rel);
-                out.push(format!("\tVideo: {}, \"Video::tex{}\", \"Clip\" {{", vid, mi));
+                out.push(format!(
+                    "\tVideo: {}, \"Video::tex{}\", \"Clip\" {{",
+                    vid, mi
+                ));
                 out.push("\t\tType: \"Clip\"".to_string());
                 out.push("\t\tProperties70:  {".to_string());
                 out.push(format!(
@@ -789,7 +781,10 @@ pub fn export_model(
                 out.push(format!("\t\tFilename: \"{}\"", rel_esc));
                 out.push(format!("\t\tRelativeFilename: \"{}\"", rel_esc));
                 out.push("\t}".to_string());
-                out.push(format!("\tTexture: {}, \"Texture::tex{}\", \"\" {{", tid, mi));
+                out.push(format!(
+                    "\tTexture: {}, \"Texture::tex{}\", \"\" {{",
+                    tid, mi
+                ));
                 out.push("\t\tType: \"TextureVideoClip\"".to_string());
                 out.push("\t\tVersion: 202".to_string());
                 out.push(format!("\t\tTextureName: \"Texture::tex{}\"", mi));
@@ -927,10 +922,7 @@ pub fn export_model(
         out.push(format!("\tGeometry: {}, \"{}\", \"Shape\" {{", sid, nm));
         out.push("\t\tVersion: 100".to_string());
         out.push(format!("\t\tIndexes: *{}  {{", sd.pairs.len()));
-        out.push(arr_line(
-            "\t\t\t",
-            sd.pairs.keys().map(|vi| vi.to_string()),
-        ));
+        out.push(arr_line("\t\t\t", sd.pairs.keys().map(|vi| vi.to_string())));
         out.push("\t\t} ".to_string());
         out.push(format!("\t\tVertices: *{}  {{", sd.pairs.len() * 3));
         let mut buf: Vec<String> = Vec::new();

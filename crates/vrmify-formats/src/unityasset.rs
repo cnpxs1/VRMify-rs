@@ -34,8 +34,24 @@ pub const MAIN_SLOTS: [&str; 11] = [
 
 /// 名字里带这些词的一般不是底色贴图。
 pub const NOT_MAIN: [&str; 19] = [
-    "normal", "bump", "spec", "metal", "rough", "occlusion", "emission", "emissive", "mask",
-    "matcap", "sphere", "ramp", "shade", "outline", "rim", "detail", "parallax", "height",
+    "normal",
+    "bump",
+    "spec",
+    "metal",
+    "rough",
+    "occlusion",
+    "emission",
+    "emissive",
+    "mask",
+    "matcap",
+    "sphere",
+    "ramp",
+    "shade",
+    "outline",
+    "rim",
+    "detail",
+    "parallax",
+    "height",
     "noise",
 ];
 
@@ -520,10 +536,7 @@ mod tests {
             m.get("mat_Hair").and_then(|p| p.file_name()).unwrap(),
             "tex_hair.png"
         );
-        assert_eq!(
-            find_root(&models).file_name().unwrap(),
-            "Assets"
-        );
+        assert_eq!(find_root(&models).file_name().unwrap(), "Assets");
         let _ = fs::remove_dir_all(&tmp);
     }
 }
